@@ -2,19 +2,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import purifier
-from app.main import app
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("AIRMON_DB_PATH", str(tmp_path / "server.db"))
-    # Boosts live in module state, so don't let one leak between tests.
-    purifier._boost_until.clear()
-    with TestClient(app) as c:
-        yield c
 
 
 def post(client, *readings):

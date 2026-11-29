@@ -3,8 +3,10 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app import db
+from app import db, purifier
+from app.main import app
 from app.tx import transaction
 
 
@@ -19,6 +21,14 @@ def db_file(tmp_path, monkeypatch):
 @pytest.fixture
 def conn(db_file):
     with db.connect() as c:
+        yield c
+
+
+@pytest.fixture
+def client(db_file):
+    # Boosts live in module state, so don't let one leak between tests.
+    purifier._boost_until.clear()
+    with TestClient(app) as c:
         yield c
 
 
