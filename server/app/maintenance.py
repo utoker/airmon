@@ -51,7 +51,7 @@ def _sample_verify(conn, n_samples: int = 20) -> tuple[int, int]:
     return ok, checked
 
 
-def run() -> int:
+def run(now: datetime | None = None) -> int:
     logging.basicConfig(
         level=os.environ.get("AIRMON_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -59,6 +59,8 @@ def run() -> int:
 
     raw_days = int(os.environ.get("AIRMON_TIER_RAW_DAYS", "14"))
     minute_days = int(os.environ.get("AIRMON_TIER_MINUTE_DAYS", "90"))
+    if now is None:
+        now = datetime.now(timezone.utc)
 
     db.init_db()
 
@@ -75,10 +77,13 @@ def run() -> int:
     #    might have changed since yesterday. Cost is dominated by raw row count,
     #    which the tier keeps bounded.
     with db.connect() as conn:
-        result = rollup.backfill_all(conn)
-    log.info("rollup: %d minute upserts, %d hour upserts (range %s .. %s)",
-             result.minute_upserted, result.hour_upserted,
+        result = rollup.backfill_all(conn, now)
+    log.info("rollup: %d minute and %d hour buckets written (range %s .. %s)",
+             result.minute_written, result.hour_written,
              result.range_start, result.range_end_exclusive)
+    if result.minute_kept or result.hour_kept:
+        log.warning("rollup: kept %d minute and %d hour aggregates that counted "
+                    "more rows than raw still holds", result.minute_kept, result.hour_kept)
 
     # 2. Verify. Pull a random sample of aggregate rows and confirm they match a
     #    fresh direct query on raw. If any diverge, refuse to prune this run.
@@ -91,9 +96,11 @@ def run() -> int:
 
     # 3. Prune. Raw rows first (protected by rollup+verify above), then minute
     #    rows (whose data is preserved in hour rows). Hour rows are never pruned.
-    now = datetime.now(timezone.utc)
-    raw_cutoff = (now - timedelta(days=raw_days)).isoformat()
-    minute_cutoff = (now - timedelta(days=minute_days)).isoformat()
+    #    Cutoffs are hour boundaries, so every minute and hour bucket loses all
+    #    of its rows or none of them; a bucket split by the cutoff would leave
+    #    the next rollup with only part of its rows.
+    raw_cutoff = rollup.hour_floor(now - timedelta(days=raw_days)).isoformat()
+    minute_cutoff = rollup.hour_floor(now - timedelta(days=minute_days)).isoformat()
     with db.connect() as conn:
         raw_deleted = rollup.prune_raw_older_than(conn, raw_cutoff)
         min_deleted = rollup.prune_minute_older_than(conn, minute_cutoff)

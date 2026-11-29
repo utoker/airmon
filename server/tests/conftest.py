@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from app import db
+from app.tx import transaction
 
 
 @pytest.fixture
@@ -39,10 +40,11 @@ def add_samples(conn):
             t = start + timedelta(seconds=i * step_s)
             vals = [v(i) if callable(v) else v for v in cols.values()]
             rows.append((str(uuid.uuid4()), t.isoformat(), *vals))
-        conn.executemany(
-            f"INSERT INTO readings ({', '.join(names)}) "
-            f"VALUES ({', '.join('?' * len(names))})",
-            rows,
-        )
+        with transaction(conn):
+            conn.executemany(
+                f"INSERT INTO readings ({', '.join(names)}) "
+                f"VALUES ({', '.join('?' * len(names))})",
+                rows,
+            )
 
     return add
