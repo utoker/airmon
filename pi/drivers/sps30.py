@@ -92,6 +92,10 @@ class SPS30:
         if len(inner) < 5:
             raise SPS30Error(f"frame too short: {inner.hex()}")
         adr, cmd, state, length = inner[0], inner[1], inner[2], inner[3]
+        if len(inner) != 5 + length:
+            raise SPS30Error(
+                f"length byte says {length} data bytes, frame has {len(inner) - 5}: {inner.hex()}"
+            )
         data = inner[4 : 4 + length]
         chk = inner[4 + length]
         if _checksum(bytes([adr, cmd, state, length]) + data) != chk:
