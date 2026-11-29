@@ -52,7 +52,24 @@ def sample_all(cfg: config.Config, sps: sps30.SPS30, agent_started_monotonic: fl
     return reading
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Make a redirect an HTTPError instead of following it.
+
+    urllib follows a 301/302/303 on a POST by re-sending it as a GET with no
+    body. A 200 from that GET would get the batch marked sent although the
+    server never stored it.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+
+
 def post_batch(cfg: config.Config, readings: list[dict]) -> None:
+    """POST one batch. Returns only if the server answered 2xx; raises
+    otherwise, so the caller marks rows sent only after a 2xx."""
     body = json.dumps({"readings": readings}, default=str).encode()
     req = urllib.request.Request(
         cfg.server_url.rstrip("/") + "/readings",
@@ -60,7 +77,7 @@ def post_batch(cfg: config.Config, readings: list[dict]) -> None:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=cfg.post_timeout_s) as resp:
+    with _opener.open(req, timeout=cfg.post_timeout_s) as resp:
         if resp.status // 100 != 2:
             raise RuntimeError(f"HTTP {resp.status}")
         resp.read()
@@ -77,6 +94,51 @@ def flush_all(cfg: config.Config, buf: buffer_mod.Buffer) -> int:
         total += len(batch)
 
 
+class Backoff:
+    """Delay between failed flushes: initial, then doubling up to a cap.
+    A successful flush resets it. Times are time.monotonic() seconds."""
+
+    def __init__(self, initial_s: float, max_s: float):
+        self.initial_s = initial_s
+        self.max_s = max_s
+        self.delay_s = 0.0
+        self.retry_at = 0.0
+
+    def ready(self, now: float) -> bool:
+        return now >= self.retry_at
+
+    def failed(self, now: float) -> float:
+        self.delay_s = min(self.max_s, max(self.initial_s, self.delay_s * 2))
+        self.retry_at = now + self.delay_s
+        return self.delay_s
+
+    def succeeded(self) -> None:
+        self.delay_s = 0.0
+        self.retry_at = 0.0
+
+
+def try_flush(cfg: config.Config, buf: buffer_mod.Buffer, backoff: Backoff,
+              clock=time.monotonic) -> None:
+    """Send everything unsent, unless still backing off from a failure.
+
+    A failure leaves the unsent rows in the buffer and schedules the next
+    attempt, counted from when the failure was seen (a POST can spend
+    post_timeout_s timing out). Sampling and buffering carry on meanwhile.
+    """
+    if not backoff.ready(clock()):
+        return
+    try:
+        sent = flush_all(cfg, buf)
+    except (urllib.error.URLError, urllib.error.HTTPError, RuntimeError, OSError) as e:
+        delay = backoff.failed(clock())
+        log.warning("flush failed (%s); backing off %.1fs, %d pending",
+                    e, delay, buf.pending_count())
+        return
+    backoff.succeeded()
+    if sent:
+        log.info("flushed %d readings; %d still pending", sent, buf.pending_count())
+
+
 def run() -> int:
     logging.basicConfig(
         level=os.environ.get("AIRMON_LOG_LEVEL", "INFO"),
@@ -90,8 +152,7 @@ def run() -> int:
     log.info("buffer: %d unsent rows at startup", buf.pending_count())
 
     agent_started = time.monotonic()
-    backoff = 0.0
-    retry_not_before = 0.0
+    backoff = Backoff(cfg.backoff_initial_s, cfg.backoff_max_s)
 
     with sps30.SPS30(cfg.sps30_device) as sps:
         # If a previous agent was killed mid-loop the sensor is still in
@@ -120,19 +181,7 @@ def run() -> int:
                          reading.get("temp_c"), reading.get("rh_pct"),
                          reading["co2_warming"])
 
-                if time.monotonic() >= retry_not_before:
-                    try:
-                        sent = flush_all(cfg, buf)
-                        if sent:
-                            log.info("flushed %d readings; %d still pending",
-                                     sent, buf.pending_count())
-                        backoff = 0.0
-                    except (urllib.error.URLError, urllib.error.HTTPError, RuntimeError, OSError) as e:
-                        backoff = min(cfg.backoff_max_s,
-                                      max(cfg.backoff_initial_s, backoff * 2))
-                        retry_not_before = time.monotonic() + backoff
-                        log.warning("flush failed (%s); backing off %.1fs, %d pending",
-                                    e, backoff, buf.pending_count())
+                try_flush(cfg, buf, backoff)
 
                 elapsed = time.monotonic() - cycle_start
                 sleep_for = max(0.0, cfg.sample_interval_s - elapsed)

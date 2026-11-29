@@ -379,6 +379,7 @@ airmon/
     maintenance.py    # buffer.db prune (sent+aged), invoked by systemd timer
     config.py         # env/file config
     requirements.txt  # pyserial, smbus2
+    tests/            # pytest, no hardware; requirements-dev.txt
   server/
     app/{main.py, schema.py, db.py, tx.py, rollup.py, maintenance.py, repair.py, purifier.py}
     tests/            # pytest; requirements-dev.txt

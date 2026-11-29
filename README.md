@@ -105,6 +105,7 @@ pi/
   maintenance.py                   buffer prune (sent + aged)
   verify.py                        one-shot bring-up sanity check
   config.py                        env-driven config
+  tests/                           pytest, no hardware needed (requirements-dev.txt)
 server/
   app/main.py                      FastAPI: POST /readings, GET /readings
   app/schema.py                    Pydantic Reading + ReadingBatch
@@ -136,6 +137,14 @@ uvicorn app.main:app --reload
 Server tests:
 ```bash
 cd server
+pip install -r requirements-dev.txt
+pytest
+```
+
+Pi tests (fake serial and I2C, a local HTTP server; no sensors needed):
+```bash
+cd pi
+python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 pytest
 ```
