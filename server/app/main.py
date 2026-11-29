@@ -133,6 +133,16 @@ def get_readings(
         label, bucket_s, table = tiers[resolution]
     else:
         label, bucket_s, table = _pick_tier(range_seconds)
+    # The budget holds for an explicit resolution too; without this, one
+    # request for weeks of 5s rows could return hundreds of thousands.
+    max_range_s = _POINT_TARGET_MAX * bucket_s
+    if range_seconds > max_range_s:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} resolution allows at most {max_range_s} seconds per request "
+                   f"({_POINT_TARGET_MAX} points); shorten the range"
+                   + (" or use a coarser resolution" if label != "1h" else ""),
+        )
 
     since_iso, until_iso = since.isoformat(), until.isoformat()
     with connect() as conn:

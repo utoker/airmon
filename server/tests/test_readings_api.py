@@ -90,3 +90,41 @@ def test_last_week_stitches_stored_hours_onto_fresh_ones(client, conn, add_sampl
 def test_bad_resolution_is_rejected(client):
     r = client.get("/api/readings", params={"since": now_utc().isoformat(), "resolution": "10s"})
     assert r.status_code == 400
+
+
+# --- Point budget ----------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "span,resolution",
+    [
+        (timedelta(seconds=60), "5s"),   # Home Assistant's query
+        (timedelta(seconds=9_999), "5s"),
+        (timedelta(hours=33), "1m"),
+        (timedelta(days=7), "1h"),
+        (timedelta(days=83), None),      # auto: 1992 hourly points
+    ],
+)
+def test_requests_within_the_budget(client, span, resolution):
+    params = {"since": (now_utc() - span).isoformat()}
+    if resolution:
+        params["resolution"] = resolution
+    assert client.get("/api/readings", params=params).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "span,resolution,limit",
+    [
+        (timedelta(days=3), "5s", 10_000),  # was 51,840 rows
+        (timedelta(hours=34), "1m", 120_000),
+        (timedelta(days=84), "1h", 7_200_000),
+        (timedelta(days=84), None, 7_200_000),
+    ],
+)
+def test_requests_over_the_budget_are_rejected(client, add_samples, span, resolution, limit):
+    add_samples(now_utc() - timedelta(hours=3), 3 * 720)
+    params = {"since": (now_utc() - span).isoformat()}
+    if resolution:
+        params["resolution"] = resolution
+    r = client.get("/api/readings", params=params)
+    assert r.status_code == 400
+    assert f"at most {limit} seconds" in r.json()["detail"]

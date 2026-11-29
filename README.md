@@ -87,8 +87,10 @@ static assets served by the same process (or by Caddy in production).
   24h / 7d views stay live-updating.
 
 - **Auto tier selection.** The API picks the finest tier whose point count
-  fits a ~2000-point cap. The client just asks for a time range; the chosen
-  resolution comes back in the response so the UI can label it.
+  fits a 2000-point cap. The client just asks for a time range; the chosen
+  resolution comes back in the response so the UI can label it. The cap is
+  enforced, not just aimed for: an explicit `resolution` has to fit it too,
+  and anything over it (say, three days of 5 s rows) is a 400.
 
 - **App code vs. ops split into two repos.** This repo is app code. The
   systemd units, Caddy config, DNS, DDNS, and R2 backup wiring live in a
