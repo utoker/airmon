@@ -503,11 +503,11 @@ The Pi's own GPIO is not used for fan control.
   with `reason: "stale"`.
 - Litter-Robot boost: litter smell is gas, which the SPS30 can't see (PM2.5
   stayed flat or fell after 5 of 6 cat visits on 2026-11-10), so Home
-  Assistant reports the visit instead. Its `litter_boost.yaml` package in the
-  homelab repo POSTs `{"minutes": 30}` when the Litter-Robot's status turns
-  `cst` (cat in), and `{"minutes": 10}` when it returns to `rdy` after the
-  clean cycle. Each POST replaces the running boost rather than extending it;
-  0 clears it.
+  Assistant reports the visit instead. Its `litter_boost.yaml` package (kept
+  outside the public repos) POSTs `{"minutes": 30}` when the Litter-Robot's
+  status turns `cst` (cat in), and `{"minutes": 10}` when it returns to `rdy`
+  after the clean cycle. Each POST replaces the running boost rather than
+  extending it; 0 clears it.
 - While a boost runs, the target is **100%**, or **70%** from 23:00 to 07:00
   local time because the purifier shares the bedroom, with `reason: "boost"`.
   A boost never lowers the duty, so a PM spike still goes past 70% at night. The ESP32's normal ramp gets there (about 4 minutes from
@@ -533,7 +533,9 @@ The Pi's own GPIO is not used for fan control.
 
 Board state: runs `purifier/purifier-b.yaml` (ESPHome 2026.9.1), hostname
 `purifier-b.local`, 192.168.1.98 via DHCP (not reserved, so it can change),
-MAC 68:09:47:e0:d5:1c. Updates go over Wi-Fi; see `purifier/README.md`.
+MAC 00:00:5e:00:53:01 (a placeholder: the real MAC stays out of this public
+repo, and the router's client list has it). Updates go over Wi-Fi; see
+`purifier/README.md`.
 
 ### 6.5 Gotchas
 
