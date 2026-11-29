@@ -163,6 +163,40 @@ def _upsert(conn: sqlite3.Connection, table: str, rows: list[tuple]) -> int:
     return cur.rowcount
 
 
+def _hour_from_minutes_columns() -> str:
+    """SELECT list (in _insert_columns order) that rebuilds an hour from its
+    minute rows. Each average is weighted by that column's own count, not by
+    n, because a sensor can be NULL in some rows."""
+    parts = []
+    for p in [_ALIAS.get(c, c) for c in _SENSOR_COLS] + ["co2"]:
+        parts.append(
+            f"SUM({p}_avg * {p}_n) / SUM({p}_n), "
+            f"MIN({p}_min), MAX({p}_max), SUM({p}_n)"
+        )
+    parts.append("SUM(co2_warming_n)")
+    return ", ".join(parts)
+
+
+def hours_from_minutes(conn: sqlite3.Connection, before_iso: str) -> list[tuple]:
+    """Hour aggregates rebuilt from the minute tier for hours before
+    `before_iso`, as rows for _upsert, oldest first. Exact up to float
+    rounding, for whichever minutes the tier still holds."""
+    return [
+        tuple(r)
+        for r in conn.execute(
+            f"""
+            SELECT strftime('{_HOUR_FMT}', bucket_start) AS hour, SUM(n),
+                   {_hour_from_minutes_columns()}
+            FROM readings_minute
+            WHERE bucket_start < ?
+            GROUP BY hour
+            ORDER BY hour
+            """,
+            (before_iso,),
+        )
+    ]
+
+
 def backfill_all(conn: sqlite3.Connection, now: datetime | None = None) -> RollupResult:
     """Aggregate every raw row into the minute and hour tables.
 
@@ -284,7 +318,7 @@ def minute_shortfalls(conn: sqlite3.Connection, cutoff_iso: str) -> list[Shortfa
 
     The hour tier is kept forever and the minute tier is the last copy of
     those rows, so an hour counting fewer rows than its minutes must be
-    rebuilt from them before they go.
+    rebuilt from them (python -m app.repair) before they go.
     """
     rows = conn.execute(
         f"""

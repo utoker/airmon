@@ -97,7 +97,7 @@ def run(now: datetime | None = None) -> int:
                      "The rollup didn't cover them; raw rows are kept for the next run.")
     minutes_ok = _report("minute", minutes, minute_cutoff,
                          "Those hours count fewer rows than their minutes; rebuild "
-                         "them from the minute tier before the minutes go.")
+                         "them with `python -m app.repair --apply`.")
 
     # 4. Vacuum. DELETE alone leaves the file the same size, so the size win is
     #    invisible until this reclaims the freelist pages.

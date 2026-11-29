@@ -111,6 +111,7 @@ server/
   app/db.py                        SQLite connection + schema init
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum
+  app/repair.py                    rebuild short hours from the minute tier
   app/purifier.py                  PM2.5 curve + boost -> purifier fan duty
   tests/                           pytest (requirements-dev.txt)
 web/

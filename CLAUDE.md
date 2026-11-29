@@ -380,7 +380,7 @@ airmon/
     config.py         # env/file config
     requirements.txt  # pyserial, smbus2
   server/
-    app/{main.py, schema.py, db.py, rollup.py, maintenance.py, purifier.py}
+    app/{main.py, schema.py, db.py, tx.py, rollup.py, maintenance.py, repair.py, purifier.py}
     tests/            # pytest; requirements-dev.txt
     requirements.txt  # fastapi, uvicorn
   web/                # Vite + React + Recharts SPA
