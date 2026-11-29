@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from pydantic import AwareDatetime
 
 from . import purifier, rollup
 from .db import connect, init_db
@@ -107,24 +108,26 @@ def _row_to_response(row: sqlite3.Row, table: str) -> dict:
 
 @api.get("/readings")
 def get_readings(
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
     resolution: str | None = None,
 ) -> dict:
     """Return readings for [since, until), automatically downsampling large ranges.
 
     Tier is chosen so the returned series is ~200-2000 points. Callers can
     override with `resolution=5s|1m|1h`. The chosen tier is echoed in the
-    response so the UI can label the chart.
+    response so the UI can label the chart. `since` and `until` need a UTC
+    offset (a naive time is a 422); `until` defaults to now and `since` to an
+    hour before `until`, the SPA's shortest range.
     """
-    now = datetime.now(timezone.utc)
-    if until is None:
-        until = now
-    if since is None:
-        # Default matches the SPA's shortest range.
-        since = until.replace(microsecond=0)  # placeholder; UI always sends since
+    # Stored timestamps are compared as strings, which only works because
+    # they're all UTC with a +00:00 suffix, so bring the bounds to UTC too.
+    until = datetime.now(timezone.utc) if until is None else until.astimezone(timezone.utc)
+    since = until - timedelta(hours=1) if since is None else since.astimezone(timezone.utc)
+    if since >= until:
+        raise HTTPException(status_code=400, detail="since must be before until")
 
-    range_seconds = max(1.0, (until - since).total_seconds())
+    range_seconds = (until - since).total_seconds()
 
     tiers = {"5s": _TIER_RAW, "1m": _TIER_MINUTE, "1h": _TIER_HOUR}
     if resolution is not None:

@@ -64,3 +64,14 @@ def test_stored_timestamp_is_utc_with_offset(client, conn):
 
 def test_empty_batch_is_rejected(client):
     assert client.post("/api/readings", json={"readings": []}).status_code == 422
+
+
+def test_naive_captured_at_is_rejected(client, conn):
+    r = client.post("/api/readings", json={"readings": [{**reading(0), "captured_at": "2026-11-20T12:00:00"}]})
+    assert r.status_code == 422
+    assert stored(conn) == []
+
+
+def test_captured_at_in_another_timezone_is_stored_as_utc(client, conn):
+    post(client, {**reading(0), "captured_at": "2026-11-20T07:00:00.123-05:00"})
+    assert stored(conn)[0]["captured_at"] == "2026-11-20T12:00:00.123000+00:00"

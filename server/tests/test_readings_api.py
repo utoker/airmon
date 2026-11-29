@@ -128,3 +128,36 @@ def test_requests_over_the_budget_are_rejected(client, add_samples, span, resolu
     r = client.get("/api/readings", params=params)
     assert r.status_code == 400
     assert f"at most {limit} seconds" in r.json()["detail"]
+
+
+# --- Timestamps ----------------------------------------------------------------
+
+@pytest.mark.parametrize("param", ["since", "until"])
+def test_naive_bounds_are_a_422_not_a_500(client, param):
+    r = client.get("/api/readings", params={param: "2026-11-29T10:00:00"})
+    assert r.status_code == 422
+    assert "timezone" in r.text
+
+
+def test_bounds_in_another_timezone_mean_the_same_instant(client, add_samples):
+    add_samples(now_utc() - 2 * HOUR, 2 * 720)
+    since = now_utc() - HOUR
+    eastern = since.astimezone(timezone(timedelta(hours=-5)))
+    utc_count = get(client, since)["count"]
+    # Before: "...-05:00" compared as a string against "...+00:00" rows
+    # returned the whole two hours.
+    assert get(client, eastern)["count"] == pytest.approx(utc_count, abs=2)
+    assert 715 <= utc_count <= 720
+
+
+def test_since_must_be_before_until(client):
+    t = now_utc()
+    r = client.get("/api/readings", params={"since": t.isoformat(), "until": (t - HOUR).isoformat()})
+    assert r.status_code == 400
+
+
+def test_since_defaults_to_an_hour_before_until(client, add_samples):
+    add_samples(now_utc() - 2 * HOUR, 2 * 720)
+    body = client.get("/api/readings").json()
+    assert body["resolution"] == "5s"
+    assert 715 <= body["count"] <= 720
