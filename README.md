@@ -8,6 +8,8 @@ React + Recharts dashboard.
 Live at [airmon.utoker.com](https://airmon.utoker.com) (Cloudflare-proxied,
 Caddy-terminated, running on the Pi itself).
 
+![The airmon dashboard over 24 hours: a PM spike and its decay, CO2 rising overnight, temperature and humidity](docs/dashboard.png)
+
 I built this partly to know what I'm breathing and partly to practice building
 a system that has to keep working when I am not looking at it: unattended for
 months, tolerant of network outages, and cheap to operate long-term.
@@ -23,17 +25,37 @@ months, tolerant of network outages, and cheap to operate long-term.
 ## Architecture
 
 ```
-+----------------+       HTTPS +           +----------------+
-|  Raspberry Pi  |       POST /api/        |    Browser     |
-|                | readings (JSON)         |                |
-|  agent.py -----+---> FastAPI --> SQLite  |  React SPA <---+--- Caddy
-|      |         |     rollup / prune      |  Recharts      |    (TLS + static)
-|  buffer.db     |     GET /api/readings   |                |
-|  (offline)     |                         |                |
-+----------------+                         +----------------+
-        ^                                          |
-        |         all on the same Pi 4             |
-        +------------------------------------------+
+     Browser                                       ESP32 at purifier B
+         |                                                  |
+         | HTTPS via Cloudflare                             | GET target duty,
+         |                                                  | every 30 s, LAN
+         |                                                  |
++--------|--------------------------------------------------|----------------+
+|        v                    Raspberry Pi 4                v                |
+|  +------------------------------------------------------------------+      |
+|  | Caddy   :443   public site, GET and HEAD only                    |      |
+|  |         :8081  LAN only, GET /api/purifier/* only                |      |
+|  +----------------------------------------------+-------------------+      |
+|                                                 |                          |
+|  sensors        agent.py                        v                          |
+|                +-----------+        +------------------------+             |
+|  SPS30   UART  | reads     |        | FastAPI 127.0.0.1:8000 |             |
+|  MH-Z19B UART->| every 5 s |--POST->|  POST /api/readings    |<-----+      |
+|  GY-21   I2C   +-----+-----+        |  GET  /api/readings    |      |      |
+|                      |              |  GET  /api/purifier/*  |      |      |
+|                      v              |  the built dashboard   |      |      |
+|                 buffer.db           +-----------+------------+      |      |
+|                 every reading,                  |          Home Assistant  |
+|                 kept until a 2xx                v          reads readings, |
+|                                     server.db              boosts purifier |
+|                                     raw 5 s   14 days      on Litter-Robot |
+|                                     minute    90 days      visits          |
+|                                     hour      forever                      |
+|                                         ^                                  |
+|                                         | rollup, then checked prune       |
+|                                     daily maintenance                      |
+|                                                                            |
++----------------------------------------------------------------------------+
 ```
 
 The Pi's job is deliberately narrow: **read, timestamp, buffer, send**. It
@@ -41,8 +63,11 @@ does no analysis and holds no storage-of-record. If the network drops, every
 reading lands in a local SQLite queue and is replayed on reconnect with a
 UUID idempotency key, so nothing is lost and nothing is double-inserted.
 
-The FastAPI service owns storage, aggregation, and the read API. The SPA is
-static assets served by the same process (or by Caddy in production).
+The FastAPI service owns storage, aggregation, the read API and the purifier
+target, and serves the built SPA too. Caddy in front terminates TLS, lets only
+GET and HEAD through on the public site (the agent writes to 127.0.0.1
+directly), and exposes just the purifier endpoint to the LAN on :8081.
+Home Assistant runs on the same Pi and talks to FastAPI over loopback.
 
 ## Interesting engineering decisions
 
@@ -109,9 +134,10 @@ pi/
   config.py                        env-driven config
   tests/                           pytest, no hardware needed (requirements-dev.txt)
 server/
-  app/main.py                      FastAPI: POST /readings, GET /readings
-  app/schema.py                    Pydantic Reading + ReadingBatch
-  app/db.py                        SQLite connection + schema init
+  app/main.py                      FastAPI: readings in and out, purifier target
+  app/schema.py                    Pydantic request and response models
+  app/db.py                        SQLite connection, schema, batch insert
+  app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum
   app/repair.py                    rebuild short hours from the minute tier
@@ -119,6 +145,9 @@ server/
   tests/                           pytest (requirements-dev.txt)
 web/
   src/{App,api}.tsx                React 19 + Recharts SPA
+purifier/                          ESPHome firmware for the purifier's ESP32
+docs/                              README images
+.github/workflows/                 CI (tests, type check) and deploy to the Pi
 CLAUDE.md                          project brief, phases, gotchas
 ```
 
@@ -156,7 +185,11 @@ Web:
 cd web
 npm install
 npm run dev
+npm run typecheck
 ```
+
+CI runs both pytest suites and the web type check and build on every pull
+request, and the deploy to the Pi waits for them.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):
@@ -184,7 +217,19 @@ All runtime config is environment variables. The interesting ones:
 | `AIRMON_BUFFER_RETENTION_DAYS` | `7` | Retention for sent rows in buffer.db |
 | `AIRMON_PURIFIER_FALLBACK_PCT` | `40` | Purifier fan duty when there is no recent PM2.5 |
 
-## Purifier fan target
+## Purifier control
+
+The server also runs two DIY air purifiers (PC fans plus a MERV-13 filter).
+An ESP32 at each purifier drives its fans over Wi-Fi and polls
+`GET /api/purifier/{name}/target` every 30 seconds for the duty to run. The
+curve stays server-side, so the policy can change without a firmware push. If
+the ESP32 can't reach the server, it runs a fixed 40% duty, not a cached
+curve: the server and the PM sensor share the Pi, so no server means no PM
+data for a curve to act on. The Pi's own GPIO isn't used for fan control.
+
+Purifier B runs this way. Its ESP32 ([purifier/](purifier/)) follows the
+server's target, falls back to 40%, reports fan RPM, and gets a boost from
+Home Assistant during Litter-Robot visits.
 
 `GET /api/purifier/{a|b}/target` returns the fan duty a purifier's ESP32
 should run. It averages PM2.5 over the last 5 minutes and maps it through a
@@ -210,6 +255,10 @@ POST from outside.
 
 ## Hardware notes
 
+<!-- HARDWARE PHOTO: save it as docs/hardware.jpg, then uncomment the line below.
+![The Pi 4 on its PiPower UPS with the screw-terminal HAT, wired to the SPS30, MH-Z19B and GY-21](docs/hardware.jpg)
+-->
+
 The full wiring diagram, gotchas, and bring-up runbook live in
 [CLAUDE.md](CLAUDE.md). Highlights worth calling out:
 
@@ -225,18 +274,10 @@ The full wiring diagram, gotchas, and bring-up runbook live in
 
 ## Future work
 
-Closing the loop on two DIY air purifiers (PC fans plus a MERV-13 filter).
-An ESP32 at each purifier drives its fans over Wi-Fi and polls
-`GET /api/purifier/{name}/target` for the duty to run. The curve stays
-server-side, so the policy can change without a firmware push. If the ESP32
-can't reach the server, it runs a fixed 40% duty, not a cached curve: the
-server and the PM sensor share the Pi, so no server means no PM data for a
-curve to act on. The Pi's own GPIO isn't used for fan control.
+### Purifier A
 
-Purifier B is done. Its ESP32 ([purifier/](purifier/)) follows the server's
-target, falls back to 40%, reports fan RPM, and gets a boost from Home
-Assistant during Litter-Robot visits. Purifier A still runs on its
-knob hub, and gets the same setup with a spare ESP32.
+Purifier A still runs on a knob-controlled fan hub, which nothing can drive
+remotely. It gets the same ESP32 setup as purifier B, using a spare board.
 
 ### Real-time clock
 
