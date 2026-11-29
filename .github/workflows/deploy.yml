@@ -9,8 +9,15 @@ concurrency:
   group: deploy-airmon
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: test
     runs-on: [self-hosted, airmon-pi]
     steps:
       - name: Run deploy script

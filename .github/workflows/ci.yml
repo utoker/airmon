@@ -1,0 +1,61 @@
+name: CI
+
+# GitHub-hosted runners only. Pull requests run this on their own; Deploy
+# calls it and won't deploy unless it passes. Pull request code never
+# reaches the self-hosted runner on the Pi.
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13" # Raspberry Pi OS (Debian Trixie)
+          cache: pip
+          cache-dependency-path: server/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+
+  pi:
+    name: Pi agent tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pi
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pi/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+
+  web:
+    name: Web type check and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # what the Pi builds with (homelab bootstrap-pi.sh)
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
