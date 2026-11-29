@@ -1,7 +1,6 @@
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import rollup
@@ -51,24 +50,6 @@ def connect():
         yield conn
     finally:
         conn.close()
-
-
-def prune_older_than(days: int) -> tuple[int, int]:
-    """Delete readings whose captured_at is older than `days` days ago.
-
-    captured_at is stored as ISO-8601 with `+00:00` tz suffix; lexicographic
-    comparison is safe because every row has the same suffix. Returns
-    (deleted, remaining_total).
-    """
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    with connect() as conn:
-        cur = conn.execute(
-            "DELETE FROM readings WHERE captured_at < ?",
-            (cutoff,),
-        )
-        deleted = cur.rowcount
-        remaining = conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
-    return deleted, remaining
 
 
 def vacuum() -> None:

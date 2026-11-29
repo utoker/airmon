@@ -70,11 +70,15 @@ static assets served by the same process (or by Caddy in production).
   Hour storage is ~2.3 MB/year, so the database settles near 100 MB
   indefinitely rather than growing without bound.
 
-- **Verify-before-prune.** The daily maintenance job
-  ([server/app/maintenance.py](server/app/maintenance.py)) rolls up raw rows
-  into minute and hour buckets, then samples random aggregate rows and
-  recomputes them from raw. If any sample mismatches, that run refuses to
-  prune. Aggregates are only trusted after they have been proven faithful.
+- **Check coverage before every prune.** The daily maintenance job
+  ([server/app/maintenance.py](server/app/maintenance.py)) rolls raw rows up
+  into minute and hour buckets, then prunes on hour boundaries so no bucket
+  is ever split. Before deleting, and in the same transaction as the delete,
+  it confirms that every bucket about to lose rows has an aggregate that
+  already counts them. Otherwise that prune deletes nothing and the job
+  exits non-zero. The rollup never replaces a stored aggregate with one
+  built from fewer rows, so the permanent hour tier can't be shrunk by a
+  recount over partly pruned data.
 
 - **Fresh aggregates on the fly.** The daily rollup would leave the chart
   stale for up to 24 hours in aggregate tiers. The read API detects the gap
@@ -105,8 +109,8 @@ server/
   app/main.py                      FastAPI: POST /readings, GET /readings
   app/schema.py                    Pydantic Reading + ReadingBatch
   app/db.py                        SQLite connection + schema init
-  app/rollup.py                    tiered aggregation, verify_bucket
-  app/maintenance.py               daily rollup + verify + prune
+  app/rollup.py                    tiered aggregation, checked prune
+  app/maintenance.py               daily rollup + checked prune + vacuum
   app/purifier.py                  PM2.5 curve + boost -> purifier fan duty
   tests/                           pytest (requirements-dev.txt)
 web/

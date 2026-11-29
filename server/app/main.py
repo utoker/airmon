@@ -159,8 +159,10 @@ def get_readings(
                 rows = rollup.query_aggregated(conn, bucket_fmt, since_iso, until_iso)
             else:
                 # Split: pre-rolled for old buckets, on-the-fly for buckets that
-                # still have raw rows. Split at the bucket containing raw_first
-                # so we don't emit a partial bucket from the fresh side.
+                # still have raw rows, at the bucket containing raw_first. Raw
+                # is pruned on hour boundaries (maintenance.py), so that bucket
+                # still has all of its raw rows and the fresh side doesn't
+                # emit a partial bucket.
                 split_iso = conn.execute(
                     f"SELECT strftime('{bucket_fmt}', ?)", (raw_first,)
                 ).fetchone()[0]
@@ -191,8 +193,8 @@ def get_purifier_target(name: str) -> dict:
     if name not in purifier.PURIFIERS:
         raise HTTPException(status_code=404, detail="unknown purifier")
     now = datetime.now(timezone.utc)
-    # Same lexicographic comparison as db.prune_older_than: every captured_at
-    # carries the same +00:00 suffix.
+    # Lexicographic comparison is safe because every stored captured_at is
+    # UTC with the same +00:00 suffix.
     cutoff = (now - timedelta(minutes=purifier.WINDOW_MINUTES)).isoformat()
     with connect() as conn:
         pm25_avg, n = conn.execute(

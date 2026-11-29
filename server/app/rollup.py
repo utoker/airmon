@@ -197,57 +197,6 @@ def backfill_all(conn: sqlite3.Connection, now: datetime | None = None) -> Rollu
     )
 
 
-def verify_bucket(
-    conn: sqlite3.Connection,
-    bucket_start: str,
-    resolution: str,
-) -> tuple[bool, dict]:
-    """Recompute one bucket from raw and compare to the stored aggregate row.
-
-    Returns (matches, diagnostic_dict). Used before pruning raw data to prove
-    the aggregate is faithful. Compares within a small float tolerance.
-    """
-    if resolution == "minute":
-        table, fmt = "readings_minute", _MINUTE_FMT
-    elif resolution == "hour":
-        table, fmt = "readings_hour", _HOUR_FMT
-    else:
-        raise ValueError(resolution)
-
-    stored = conn.execute(
-        f"SELECT * FROM {table} WHERE bucket_start = ?", (bucket_start,)
-    ).fetchone()
-    if stored is None:
-        return False, {"reason": "not present in rollup table"}
-
-    direct = conn.execute(
-        f"SELECT COUNT(*) AS n, {_select_columns()} FROM readings "
-        f"WHERE strftime('{fmt}', captured_at) = ?",
-        (bucket_start,),
-    ).fetchone()
-    if direct["n"] == 0:
-        return False, {"reason": "no raw rows for this bucket"}
-
-    stored_d = dict(stored)
-    direct_d = dict(direct)
-    diffs = {}
-    for key in stored_d:
-        if key == "bucket_start":
-            continue
-        s, d = stored_d[key], direct_d.get(key)
-        if s is None and d is None:
-            continue
-        if s is None or d is None:
-            diffs[key] = (s, d)
-            continue
-        if isinstance(s, float) or isinstance(d, float):
-            if abs(float(s) - float(d)) > 1e-6:
-                diffs[key] = (s, d)
-        elif s != d:
-            diffs[key] = (s, d)
-    return (len(diffs) == 0), {"diffs": diffs, "bucket": bucket_start}
-
-
 def query_aggregated(
     conn: sqlite3.Connection,
     bucket_fmt: str,
@@ -273,17 +222,108 @@ def query_aggregated(
     return conn.execute(query, (since_iso, until_iso)).fetchall()
 
 
-def prune_raw_older_than(
-    conn: sqlite3.Connection, cutoff_iso: str
-) -> int:
-    cur = conn.execute("DELETE FROM readings WHERE captured_at < ?", (cutoff_iso,))
-    return cur.rowcount
+@dataclass
+class Shortfall:
+    """A bucket whose aggregate doesn't count all the rows a prune would
+    delete from the tier below it."""
+
+    table: str  # the aggregate's table
+    bucket_start: str
+    deleting: int  # rows the prune would delete that fall in this bucket
+    stored: int | None  # the aggregate's n, or None if there is no aggregate
 
 
-def prune_minute_older_than(
-    conn: sqlite3.Connection, cutoff_iso: str
-) -> int:
-    cur = conn.execute(
-        "DELETE FROM readings_minute WHERE bucket_start < ?", (cutoff_iso,)
-    )
-    return cur.rowcount
+@dataclass
+class PruneResult:
+    deleted: int
+    # Non-empty means the prune was refused and deleted nothing.
+    shortfalls: list[Shortfall]
+
+
+def _cutoff_iso(cutoff: datetime) -> str:
+    """Validate a prune cutoff and format it like the stored timestamps.
+
+    It must be an hour boundary, so no minute or hour bucket is split: a
+    split bucket would leave the next rollup with only part of its rows.
+    """
+    if cutoff != hour_floor(cutoff):
+        raise ValueError(f"prune cutoff {cutoff.isoformat()} is not an hour boundary")
+    return cutoff.astimezone(timezone.utc).isoformat()
+
+
+def raw_shortfalls(conn: sqlite3.Connection, cutoff_iso: str) -> list[Shortfall]:
+    """Minute and hour buckets that would lose raw rows they don't count.
+
+    For every bucket with raw rows before the cutoff, the aggregate must exist
+    and count at least as many rows as raw holds for it. Counting more is
+    fine: an older version of this job pruned part of that bucket, and the
+    aggregate is the more complete record. A count can't say which rows were
+    counted, but every way an aggregate goes stale (a rollup that didn't run,
+    a row that arrived after it, a bucket it never wrote) shows up here.
+    """
+    out = []
+    for table, fmt in (("readings_minute", _MINUTE_FMT), ("readings_hour", _HOUR_FMT)):
+        rows = conn.execute(
+            f"""
+            SELECT raw.bucket_start, raw.n, agg.n
+            FROM (SELECT strftime('{fmt}', captured_at) AS bucket_start, COUNT(*) AS n
+                  FROM readings WHERE captured_at < ?
+                  GROUP BY bucket_start) AS raw
+            LEFT JOIN {table} AS agg USING (bucket_start)
+            WHERE agg.n IS NULL OR agg.n < raw.n
+            ORDER BY raw.bucket_start
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+        out += [Shortfall(table, b, deleting, stored) for b, deleting, stored in rows]
+    return out
+
+
+def minute_shortfalls(conn: sqlite3.Connection, cutoff_iso: str) -> list[Shortfall]:
+    """Hours that would lose minute rows they don't count.
+
+    The hour tier is kept forever and the minute tier is the last copy of
+    those rows, so an hour counting fewer rows than its minutes must be
+    rebuilt from them before they go.
+    """
+    rows = conn.execute(
+        f"""
+        SELECT m.bucket_start, m.n, h.n
+        FROM (SELECT strftime('{_HOUR_FMT}', bucket_start) AS bucket_start, SUM(n) AS n
+              FROM readings_minute WHERE bucket_start < ?
+              GROUP BY 1) AS m
+        LEFT JOIN readings_hour AS h USING (bucket_start)
+        WHERE h.n IS NULL OR h.n < m.n
+        ORDER BY m.bucket_start
+        """,
+        (cutoff_iso,),
+    ).fetchall()
+    return [Shortfall("readings_hour", b, deleting, stored) for b, deleting, stored in rows]
+
+
+def prune_raw(conn: sqlite3.Connection, cutoff: datetime) -> PruneResult:
+    """Delete raw rows before `cutoff`, unless raw_shortfalls finds any.
+
+    The check and the delete share one write transaction, so no row can
+    arrive between them.
+    """
+    cutoff_iso = _cutoff_iso(cutoff)
+    with transaction(conn):
+        shortfalls = raw_shortfalls(conn, cutoff_iso)
+        if shortfalls:
+            return PruneResult(0, shortfalls)
+        cur = conn.execute("DELETE FROM readings WHERE captured_at < ?", (cutoff_iso,))
+    return PruneResult(cur.rowcount, [])
+
+
+def prune_minutes(conn: sqlite3.Connection, cutoff: datetime) -> PruneResult:
+    """Delete minute rows before `cutoff`, unless minute_shortfalls finds any."""
+    cutoff_iso = _cutoff_iso(cutoff)
+    with transaction(conn):
+        shortfalls = minute_shortfalls(conn, cutoff_iso)
+        if shortfalls:
+            return PruneResult(0, shortfalls)
+        cur = conn.execute(
+            "DELETE FROM readings_minute WHERE bucket_start < ?", (cutoff_iso,)
+        )
+    return PruneResult(cur.rowcount, [])
