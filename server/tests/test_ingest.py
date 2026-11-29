@@ -1,7 +1,12 @@
 """POST /api/readings: the Pi replays anything it isn't sure was stored, so
 the server must count a replayed reading id, not store it twice."""
+import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app import db
 
 T0 = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
 
@@ -75,3 +80,35 @@ def test_naive_captured_at_is_rejected(client, conn):
 def test_captured_at_in_another_timezone_is_stored_as_utc(client, conn):
     post(client, {**reading(0), "captured_at": "2026-11-20T07:00:00.123-05:00"})
     assert stored(conn)[0]["captured_at"] == "2026-11-20T12:00:00.123000+00:00"
+
+
+def test_a_batch_is_one_transaction(client, monkeypatch):
+    # Before: autocommit, so each of the 50 INSERTs was its own transaction
+    # (and its own WAL commit).
+    statements = []
+    real_connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db.sqlite3, "connect", traced)
+    post(client, *[reading(k) for k in range(50)])
+    begins = [s for s in statements if s.startswith("BEGIN")]
+    assert begins == ["BEGIN IMMEDIATE"]
+    assert statements.count("COMMIT") == 1
+    assert sum(s.lstrip().startswith("INSERT") for s in statements) == 50
+
+
+def test_a_failed_batch_stores_nothing(client, conn):
+    # Make the third reading fail partway through the batch.
+    conn.execute(
+        "CREATE TRIGGER boom BEFORE INSERT ON readings WHEN NEW.pm25 = 2.0 "
+        "BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="boom"):
+        client.post("/api/readings", json={"readings": [reading(k) for k in range(5)]})
+    # Before: the first two were committed, and the failure was counted as a
+    # "duplicate" because any IntegrityError was.
+    assert stored(conn) == []

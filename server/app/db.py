@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import rollup
+from .schema import Reading
+from .tx import transaction
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "airmon.db"
 
@@ -50,6 +52,38 @@ def connect():
         yield conn
     finally:
         conn.close()
+
+
+_INSERT_READING = """
+INSERT INTO readings
+    (id, captured_at, pm1, pm25, pm4, pm10,
+     co2_ppm, co2_warming, temp_c, rh_pct)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO NOTHING
+"""
+
+
+def insert_readings(conn: sqlite3.Connection, readings: list[Reading]) -> int:
+    """Store a batch in one transaction. Returns how many were new.
+
+    A reading whose id is already stored is skipped, not an error: the Pi
+    resends a batch whenever it can't tell that the server got it.
+    """
+    with transaction(conn):
+        cur = conn.executemany(
+            _INSERT_READING,
+            [
+                (
+                    str(r.id),
+                    r.captured_at.isoformat(),
+                    r.pm1, r.pm25, r.pm4, r.pm10,
+                    r.co2_ppm, int(r.co2_warming),
+                    r.temp_c, r.rh_pct,
+                )
+                for r in readings
+            ],
+        )
+    return cur.rowcount
 
 
 def vacuum() -> None:

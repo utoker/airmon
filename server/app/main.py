@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime
 
 from . import purifier, rollup
-from .db import connect, init_db
+from .db import connect, init_db, insert_readings
 from .schema import (
     AggregatePoint,
     AggregateReadings,
@@ -52,30 +52,12 @@ def health() -> Health:
 
 @api.post("/readings")
 def post_readings(batch: ReadingBatch) -> IngestResult:
-    inserted = 0
-    duplicates = 0
+    """Store a batch, all or nothing. A reading whose id is already stored
+    counts as a duplicate instead of being stored twice."""
     with connect() as conn:
-        for r in batch.readings:
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO readings
-                        (id, captured_at, pm1, pm25, pm4, pm10,
-                         co2_ppm, co2_warming, temp_c, rh_pct)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(r.id),
-                        r.captured_at.isoformat(),
-                        r.pm1, r.pm25, r.pm4, r.pm10,
-                        r.co2_ppm, int(r.co2_warming),
-                        r.temp_c, r.rh_pct,
-                    ),
-                )
-                inserted += 1
-            except sqlite3.IntegrityError:
-                duplicates += 1
-    return IngestResult(inserted=inserted, duplicates=duplicates, total=len(batch.readings))
+        inserted = insert_readings(conn, batch.readings)
+    total = len(batch.readings)
+    return IngestResult(inserted=inserted, duplicates=total - inserted, total=total)
 
 
 def _pick_tier(range_seconds: float) -> tuple[str, int, str]:
