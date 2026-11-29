@@ -9,7 +9,19 @@ from pydantic import AwareDatetime
 
 from . import purifier, rollup
 from .db import connect, init_db
-from .schema import PurifierBoost, ReadingBatch
+from .schema import (
+    AggregatePoint,
+    AggregateReadings,
+    BoostResult,
+    Health,
+    IngestResult,
+    PurifierBoost,
+    PurifierTarget,
+    RawPoint,
+    RawReadings,
+    ReadingBatch,
+    ReadingsResponse,
+)
 
 # Tier definitions (resolution label, seconds per bucket, source table).
 # API picks the finest tier whose point count fits POINT_TARGET_MAX.
@@ -34,12 +46,12 @@ api = APIRouter(prefix="/api")
 
 
 @api.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
+def health() -> Health:
+    return Health(status="ok")
 
 
 @api.post("/readings")
-def post_readings(batch: ReadingBatch) -> dict:
+def post_readings(batch: ReadingBatch) -> IngestResult:
     inserted = 0
     duplicates = 0
     with connect() as conn:
@@ -63,7 +75,7 @@ def post_readings(batch: ReadingBatch) -> dict:
                 inserted += 1
             except sqlite3.IntegrityError:
                 duplicates += 1
-    return {"inserted": inserted, "duplicates": duplicates, "total": len(batch.readings)}
+    return IngestResult(inserted=inserted, duplicates=duplicates, total=len(batch.readings))
 
 
 def _pick_tier(range_seconds: float) -> tuple[str, int, str]:
@@ -74,24 +86,25 @@ def _pick_tier(range_seconds: float) -> tuple[str, int, str]:
     return _TIER_HOUR
 
 
-def _row_to_response(row: sqlite3.Row, table: str) -> dict:
-    """Normalize a raw or aggregate row into a common wire shape."""
-    if table == "readings":
-        return {
-            "captured_at": row["captured_at"],
-            "pm1": row["pm1"],
-            "pm25": row["pm25"],
-            "pm4": row["pm4"],
-            "pm10": row["pm10"],
-            "co2_ppm": row["co2_ppm"],
-            "co2_warming": row["co2_warming"],
-            "temp_c": row["temp_c"],
-            "rh_pct": row["rh_pct"],
-            "n": 1,
-        }
-    # Aggregate rows: use avg for the base field so existing chart code works,
-    # expose min/max alongside for callers that want spike detection.
-    return {
+def _raw_point(row: sqlite3.Row) -> RawPoint:
+    return RawPoint(
+        captured_at=row["captured_at"],
+        pm1=row["pm1"],
+        pm25=row["pm25"],
+        pm4=row["pm4"],
+        pm10=row["pm10"],
+        co2_ppm=row["co2_ppm"],
+        co2_warming=row["co2_warming"],
+        temp_c=row["temp_c"],
+        rh_pct=row["rh_pct"],
+    )
+
+
+def _aggregate_point(row: sqlite3.Row) -> AggregatePoint:
+    """A minute or hour row, stored or aggregated on the fly. The base field
+    is the average so chart code works on any tier; min/max sit alongside
+    for callers that want spike detection."""
+    return AggregatePoint.model_validate({
         "captured_at": row["bucket_start"],
         "pm1": row["pm1_avg"], "pm1_min": row["pm1_min"], "pm1_max": row["pm1_max"],
         "pm25": row["pm25_avg"], "pm25_min": row["pm25_min"], "pm25_max": row["pm25_max"],
@@ -103,7 +116,7 @@ def _row_to_response(row: sqlite3.Row, table: str) -> dict:
         "temp_c": row["temp_avg"], "temp_min": row["temp_min"], "temp_max": row["temp_max"],
         "rh_pct": row["rh_avg"], "rh_min": row["rh_min"], "rh_max": row["rh_max"],
         "n": row["n"],
-    }
+    })
 
 
 @api.get("/readings")
@@ -111,7 +124,7 @@ def get_readings(
     since: AwareDatetime | None = None,
     until: AwareDatetime | None = None,
     resolution: str | None = None,
-) -> dict:
+) -> ReadingsResponse:
     """Return readings for [since, until), automatically downsampling large ranges.
 
     Tier is chosen so the returned series is ~200-2000 points. Callers can
@@ -187,16 +200,15 @@ def get_readings(
                 ).fetchall()
                 new_rows = rollup.query_aggregated(conn, bucket_fmt, split_iso, until_iso)
                 rows = list(old_rows) + list(new_rows)
-    return {
-        "resolution": label,
-        "bucket_seconds": bucket_s,
-        "count": len(rows),
-        "readings": [_row_to_response(r, table) for r in rows],
-    }
+    if table == "readings":
+        return RawReadings(resolution=label, bucket_seconds=bucket_s, count=len(rows),
+                           readings=[_raw_point(r) for r in rows])
+    return AggregateReadings(resolution=label, bucket_seconds=bucket_s, count=len(rows),
+                             readings=[_aggregate_point(r) for r in rows])
 
 
 @api.get("/purifier/{name}/target")
-def get_purifier_target(name: str) -> dict:
+def get_purifier_target(name: str) -> PurifierTarget:
     """Fan duty the purifier's ESP32 should run, from recent PM2.5.
 
     Averages pm25 over the trailing window. No PM2.5 in the window means the
@@ -216,20 +228,20 @@ def get_purifier_target(name: str) -> dict:
         ).fetchone()
     boost_until = purifier.boost_until(name, now)
     duty, reason = purifier.target(pm25_avg, boost_until is not None, now)
-    return {
-        "purifier": name,
-        "duty_pct": duty,
-        "pm25_avg": pm25_avg,
-        "n": n,
-        "window_minutes": purifier.WINDOW_MINUTES,
-        "reason": reason,
-        "boost_until": boost_until.isoformat() if boost_until else None,
-        "computed_at": now.isoformat(),
-    }
+    return PurifierTarget(
+        purifier=name,
+        duty_pct=duty,
+        pm25_avg=pm25_avg,
+        n=n,
+        window_minutes=purifier.WINDOW_MINUTES,
+        reason=reason,
+        boost_until=boost_until.isoformat() if boost_until else None,
+        computed_at=now.isoformat(),
+    )
 
 
 @api.post("/purifier/{name}/boost")
-def post_purifier_boost(name: str, boost: PurifierBoost) -> dict:
+def post_purifier_boost(name: str, boost: PurifierBoost) -> BoostResult:
     """Boost the purifier for the next `minutes`, replacing any current boost.
 
     Home Assistant calls this on a Litter-Robot visit, over loopback only:
@@ -238,7 +250,7 @@ def post_purifier_boost(name: str, boost: PurifierBoost) -> dict:
     if name not in purifier.PURIFIERS:
         raise HTTPException(status_code=404, detail="unknown purifier")
     until = purifier.set_boost(name, boost.minutes, datetime.now(timezone.utc))
-    return {"purifier": name, "boost_until": until.isoformat() if until else None}
+    return BoostResult(purifier=name, boost_until=until.isoformat() if until else None)
 
 
 app.include_router(api)

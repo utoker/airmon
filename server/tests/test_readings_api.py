@@ -161,3 +161,48 @@ def test_since_defaults_to_an_hour_before_until(client, add_samples):
     body = client.get("/api/readings").json()
     assert body["resolution"] == "5s"
     assert 715 <= body["count"] <= 720
+
+
+# --- Wire format ---------------------------------------------------------------
+# Home Assistant and the dashboard parse these; keep them exactly as they are.
+
+RAW_KEYS = ["captured_at", "pm1", "pm25", "pm4", "pm10", "co2_ppm", "co2_warming",
+            "temp_c", "rh_pct", "n"]
+AGG_KEYS = ["captured_at",
+            "pm1", "pm1_min", "pm1_max", "pm25", "pm25_min", "pm25_max",
+            "pm4", "pm4_min", "pm4_max", "pm10", "pm10_min", "pm10_max",
+            "co2_ppm", "co2_min", "co2_max", "co2_warming", "co2_warming_n",
+            "temp_c", "temp_min", "temp_max", "rh_pct", "rh_min", "rh_max", "n"]
+
+
+def test_raw_point_wire_format(client, add_samples):
+    add_samples(now_utc() - 10 * timedelta(minutes=1), 12, co2_ppm=612, co2_warming=1)
+    point = get(client, now_utc() - HOUR)["readings"][0]
+    assert list(point) == RAW_KEYS
+    # Home Assistant's availability template checks `co2_warming is number`.
+    assert point["co2_warming"] == 1 and type(point["co2_warming"]) is int
+    assert point["co2_ppm"] == 612
+
+
+def test_aggregate_point_wire_format(client, conn, add_samples):
+    # A stored bucket (read back from the REAL columns) and a fresh one must
+    # come out the same: co2_min/max as whole ppm either way.
+    start = rollup.hour_floor(now_utc() - 3 * HOUR)
+    add_samples(start, 3 * 720, co2_ppm=lambda i: 500 + i % 10)
+    rollup.backfill_all(conn, start + 3 * HOUR)
+    rollup.prune_raw(conn, start + HOUR)
+    body = get(client, start, until=(start + 2 * HOUR).isoformat(), resolution="1m")
+    assert body["resolution"] == "1m"
+    stored, fresh = body["readings"][0], body["readings"][-1]
+    for point in (stored, fresh):
+        assert list(point) == AGG_KEYS
+        assert (point["co2_min"], point["co2_max"]) == (500, 509)
+        assert type(point["co2_min"]) is int
+        assert point["co2_warming"] == 0
+
+
+def test_openapi_documents_the_response_models(client):
+    spec = client.get("/openapi.json").json()
+    readings = spec["paths"]["/api/readings"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert readings["discriminator"]["propertyName"] == "resolution"
+    assert {"RawPoint", "AggregatePoint", "PurifierTarget", "IngestResult"} <= set(spec["components"]["schemas"])
