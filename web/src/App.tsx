@@ -116,7 +116,16 @@ export function App() {
   return (
     <div className="app">
       <header>
-        <h1>airmon</h1>
+        <div className="title">
+          <h1>airmon</h1>
+          <p className="tagline">
+            Live air quality in my apartment from a Raspberry Pi 4 and three
+            sensors, sampled every 5 seconds.{' '}
+            <a href="https://github.com/utoker/airmon" target="_blank" rel="noreferrer">
+              Source on GitHub
+            </a>
+          </p>
+        </div>
         <div className="controls">
           {RANGES.map(r => (
             <button

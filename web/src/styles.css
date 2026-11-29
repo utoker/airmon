@@ -16,6 +16,8 @@ header {
   margin-bottom: 20px;
 }
 header h1 { margin: 0; font-size: 22px; font-weight: 600; }
+.tagline { margin: 2px 0 0; color: #666; font-size: 13px; }
+.tagline a { color: inherit; }
 
 .controls { display: flex; gap: 6px; align-items: center; }
 .controls button {
