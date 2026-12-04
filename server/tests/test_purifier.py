@@ -6,6 +6,7 @@ from app.purifier import (
     BOOST_PCT,
     CURVE,
     FALLBACK_PCT,
+    FIXED_PCT,
     LOCAL_TZ,
     NIGHT_BOOST_PCT,
     boost_pct,
@@ -55,33 +56,44 @@ def test_returns_int():
     assert isinstance(target_pct(0.8), int)
 
 
-@pytest.mark.parametrize("hour,minute", [(7, 0), (12, 0), (22, 59)])
+@pytest.mark.parametrize("hour,minute", [(8, 0), (12, 0), (21, 59)])
 def test_day_boost(hour, minute):
     assert BOOST_PCT == 100
     assert boost_pct(local(hour, minute)) == BOOST_PCT
 
 
-@pytest.mark.parametrize("hour,minute", [(23, 0), (2, 0), (6, 59)])
+@pytest.mark.parametrize("hour,minute", [(22, 0), (2, 0), (7, 59)])
 def test_night_boost(hour, minute):
-    assert NIGHT_BOOST_PCT == 70
+    assert NIGHT_BOOST_PCT == 60
     assert boost_pct(local(hour, minute)) == NIGHT_BOOST_PCT
 
 
 def test_boost_pct_uses_local_time():
-    # 04:00 UTC is 23:00 EST.
-    assert boost_pct(datetime(2026, 11, 11, 4, 0, tzinfo=timezone.utc)) == NIGHT_BOOST_PCT
+    # 03:00 UTC is 22:00 EST.
+    assert boost_pct(datetime(2026, 11, 11, 3, 0, tzinfo=timezone.utc)) == NIGHT_BOOST_PCT
 
 
 def test_target_without_boost():
-    assert target(2.0, False, local(12)) == (60, "curve")
-    assert target(None, False, local(12)) == (FALLBACK_PCT, "stale")
+    assert target("a", 2.0, False, local(12)) == (60, "curve")
+    assert target("a", None, False, local(12)) == (FALLBACK_PCT, "stale")
 
 
 def test_boost_raises_duty():
-    assert target(0.3, True, local(12)) == (100, "boost")
-    assert target(None, True, local(2)) == (70, "boost")
+    assert target("a", 0.3, True, local(12)) == (100, "boost")
+    assert target("a", None, True, local(2)) == (60, "boost")
 
 
 def test_boost_never_lowers_duty():
-    # The curve's 100% beats the 70% night boost.
-    assert target(10.0, True, local(2)) == (100, "curve")
+    # The curve's 100% beats the 60% night boost.
+    assert target("a", 10.0, True, local(2)) == (100, "curve")
+
+
+@pytest.mark.parametrize("pm25", [None, 0.3, 10.0, 500.0])
+def test_fixed_purifier_ignores_pm(pm25):
+    assert FIXED_PCT["b"] == 40
+    assert target("b", pm25, False, local(12)) == (40, "fixed")
+
+
+def test_fixed_purifier_boost():
+    assert target("b", 500.0, True, local(12)) == (100, "boost")
+    assert target("b", 500.0, True, local(2)) == (60, "boost")

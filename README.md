@@ -229,17 +229,19 @@ data for a curve to act on. The Pi's own GPIO isn't used for fan control.
 
 Purifier B runs this way. Its ESP32 ([purifier/](purifier/)) follows the
 server's target, falls back to 40%, reports fan RPM, and gets a boost from
-Home Assistant during Litter-Robot visits.
+Home Assistant during Litter-Robot visits. B is in the bedroom, away from the
+PM sensor, so it runs a fixed 40% instead of the curve.
 
 `GET /api/purifier/{a|b}/target` returns the fan duty a purifier's ESP32
-should run. It averages PM2.5 over the last 5 minutes and maps it through a
-piecewise-linear curve aimed at keeping PM2.5 under 1 ug/m3: 25% at or below
-0.5 ug/m3 (a quiet floor; "off" is manual), then 40% at 1, 60% at 2, 85% at 5,
-and 100% from 10 up. With no PM2.5 in the window it returns the fallback duty
-and `"reason": "stale"`.
+should run. For purifier A it averages PM2.5 over the last 5 minutes and maps
+it through a piecewise-linear curve aimed at keeping PM2.5 under 1 ug/m3: 25%
+at or below 0.5 ug/m3 (a quiet floor; "off" is manual), then 40% at 1, 60% at
+2, 85% at 5, and 100% from 10 up. With no PM2.5 in the window it returns the
+fallback duty and `"reason": "stale"`. Purifier B gets a fixed 40% with
+`"reason": "fixed"`; its response still reports the PM2.5 average.
 
 ```json
-{"purifier": "b", "duty_pct": 60, "pm25_avg": 2.0, "n": 58,
+{"purifier": "a", "duty_pct": 60, "pm25_avg": 2.0, "n": 58,
  "window_minutes": 5, "reason": "curve", "boost_until": null,
  "computed_at": "2026-10-31T17:00:00.000000+00:00"}
 ```
@@ -247,9 +249,9 @@ and `"reason": "stale"`.
 Unauthenticated, like `GET /api/readings`.
 
 `POST /api/purifier/{a|b}/boost` with `{"minutes": N}` (0 to 60) sets the
-target to 100%, or 70% from 23:00 to 07:00 local time, for the next N minutes,
-with `"reason": "boost"`. If the curve asks for more, the curve wins. It replaces any running boost, and 0
-clears it. Home Assistant calls it when a cat uses the Litter-Robot, because
+target to 100%, or 60% from 22:00 to 08:00 local time, for the next N minutes,
+with `"reason": "boost"`. If the normal duty is higher, it wins. It replaces
+any running boost, and 0 clears it. Home Assistant calls it when a cat uses the Litter-Robot, because
 the PM sensor can't see litter smell. Only loopback reaches it: Caddy rejects
 POST from outside.
 

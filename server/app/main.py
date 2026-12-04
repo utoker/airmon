@@ -191,11 +191,12 @@ def get_readings(
 
 @api.get("/purifier/{name}/target")
 def get_purifier_target(name: str) -> PurifierTarget:
-    """Fan duty the purifier's ESP32 should run, from recent PM2.5.
+    """Fan duty the purifier's ESP32 should run.
 
     Averages pm25 over the trailing window. No PM2.5 in the window means the
     sensor or agent is down, so return the fixed fallback and say so. A
-    running boost can raise the duty (purifier.target).
+    purifier in purifier.FIXED_PCT ignores PM but still reports the average.
+    A running boost can raise the duty (purifier.target).
     """
     if name not in purifier.PURIFIERS:
         raise HTTPException(status_code=404, detail="unknown purifier")
@@ -209,7 +210,7 @@ def get_purifier_target(name: str) -> PurifierTarget:
             (cutoff,),
         ).fetchone()
     boost_until = purifier.boost_until(name, now)
-    duty, reason = purifier.target(pm25_avg, boost_until is not None, now)
+    duty, reason = purifier.target(name, pm25_avg, boost_until is not None, now)
     return PurifierTarget(
         purifier=name,
         duty_pct=duty,
