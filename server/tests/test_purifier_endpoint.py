@@ -26,23 +26,39 @@ def test_curve_from_recent_window(client):
     # 1.0 and 3.0 inside the window average to 2.0 -> 60%. The 50.0 from
     # 10 minutes ago is outside it, and the row with no PM2.5 isn't counted.
     post(client, (1, 1.0), (3, 3.0), (10, 50.0), (2, None))
-    for name in ("a", "b"):
-        r = client.get(f"/api/purifier/{name}/target")
-        assert r.status_code == 200
-        body = r.json()
-        assert body["purifier"] == name
-        assert body["duty_pct"] == 60
-        assert body["pm25_avg"] == pytest.approx(2.0)
-        assert body["n"] == 2
-        assert body["window_minutes"] == 5
-        assert body["reason"] == "curve"
-        assert body["boost_until"] is None
-        assert datetime.fromisoformat(body["computed_at"]).tzinfo is not None
+    r = client.get("/api/purifier/a/target")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["purifier"] == "a"
+    assert body["duty_pct"] == 60
+    assert body["pm25_avg"] == pytest.approx(2.0)
+    assert body["n"] == 2
+    assert body["window_minutes"] == 5
+    assert body["reason"] == "curve"
+    assert body["boost_until"] is None
+    assert datetime.fromisoformat(body["computed_at"]).tzinfo is not None
+
+
+def test_fixed_purifier_ignores_pm(client):
+    # B runs a fixed duty however high PM2.5 is, but still reports it.
+    post(client, (1, 50.0), (2, 70.0))
+    body = client.get("/api/purifier/b/target").json()
+    assert body["purifier"] == "b"
+    assert body["duty_pct"] == 40
+    assert body["reason"] == "fixed"
+    assert body["pm25_avg"] == pytest.approx(60.0)
+    assert body["n"] == 2
+
+
+def test_fixed_purifier_on_empty_db(client):
+    body = client.get("/api/purifier/b/target").json()
+    assert body["duty_pct"] == 40
+    assert body["reason"] == "fixed"
 
 
 def test_stale_when_window_empty(client):
     post(client, (10, 0.3))
-    body = client.get("/api/purifier/b/target").json()
+    body = client.get("/api/purifier/a/target").json()
     assert body["duty_pct"] == 40
     assert body["pm25_avg"] is None
     assert body["n"] == 0
@@ -100,14 +116,14 @@ def test_boost_zero_clears(client):
     boost(client, "b", 10)
     assert boost(client, "b", 0).json()["boost_until"] is None
     body = client.get("/api/purifier/b/target").json()
-    assert body["reason"] == "stale"
+    assert body["reason"] == "fixed"
     assert body["boost_until"] is None
 
 
 def test_expired_boost_is_ignored(client):
     purifier._boost_until["b"] = datetime.now(timezone.utc) - timedelta(seconds=1)
     body = client.get("/api/purifier/b/target").json()
-    assert body["reason"] == "stale"
+    assert body["reason"] == "fixed"
     assert body["boost_until"] is None
 
 

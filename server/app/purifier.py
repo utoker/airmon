@@ -4,6 +4,9 @@ Goal is PM2.5 < 1 ug/m3 in an occupied room, so the curve never drops below
 a quiet floor and ramps up gradually rather than jumping to 100%. "Off" is a
 manual action and never comes from here.
 
+The curve only makes sense for a purifier in the same room as the PM sensor.
+A purifier in FIXED_PCT runs a fixed duty instead and ignores PM.
+
 A boost, POSTed by Home Assistant when a cat uses the Litter-Robot, raises the
 duty until it expires. Litter smell is gas, which the PM sensor can't see, so
 the curve alone never reacts to it.
@@ -25,12 +28,16 @@ WINDOW_MINUTES = 5
 
 PURIFIERS = frozenset({"a", "b"})
 
+# Purifiers that run a fixed duty and ignore PM. B shares the bedroom with the
+# Litter-Robot but not with the PM sensor, so it runs this plus the boost.
+FIXED_PCT = {"b": 40}
+
 # Boost duty, and a quieter one from NIGHT_START to NIGHT_END local time,
 # since purifier B shares the bedroom with the Litter-Robot.
 BOOST_PCT = 100
-NIGHT_BOOST_PCT = 70
-NIGHT_START = time(23, 0)
-NIGHT_END = time(7, 0)
+NIGHT_BOOST_PCT = 60
+NIGHT_START = time(22, 0)
+NIGHT_END = time(8, 0)
 LOCAL_TZ = ZoneInfo("America/New_York")
 
 # Longest boost one request can set.
@@ -84,13 +91,21 @@ def boost_pct(now: datetime) -> int:
     return NIGHT_BOOST_PCT if t >= NIGHT_START or t < NIGHT_END else BOOST_PCT
 
 
-def target(pm25_avg: float | None, boosted: bool, now: datetime) -> tuple[int, str]:
-    """Duty percent and its reason: "curve", "stale" or "boost".
+def target(
+    name: str, pm25_avg: float | None, boosted: bool, now: datetime
+) -> tuple[int, str]:
+    """Duty percent for purifier `name` and its reason.
 
-    A boost raises the duty to boost_pct(now) but never lowers it, so a PM
-    spike at night can still take the fans past the night boost.
+    The reason is "fixed" for a purifier in FIXED_PCT, otherwise "curve" or
+    "stale", or "boost" while a boost wins. A boost raises the duty to
+    boost_pct(now) but never lowers it, so a PM spike at night can still take
+    the fans past the night boost.
     """
-    duty = target_pct(pm25_avg)
+    if name in FIXED_PCT:
+        duty, reason = FIXED_PCT[name], "fixed"
+    else:
+        duty = target_pct(pm25_avg)
+        reason = "curve" if pm25_avg is not None else "stale"
     if boosted and (boost := boost_pct(now)) >= duty:
         return boost, "boost"
-    return duty, "curve" if pm25_avg is not None else "stale"
+    return duty, reason

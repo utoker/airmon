@@ -125,7 +125,7 @@ class PurifierTarget(BaseModel):
     pm25_avg: float | None = Field(description="mean PM2.5 over the window, None if no readings")
     n: int = Field(description="PM2.5 readings in the window")
     window_minutes: int
-    reason: Literal["curve", "stale", "boost"]
+    reason: Literal["curve", "stale", "fixed", "boost"]
     boost_until: Timestamp | None
     computed_at: Timestamp
 

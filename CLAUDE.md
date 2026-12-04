@@ -435,9 +435,12 @@ well inside a 12V 2A adapter.
 - **Purifier B:** new, built for control from the start. **This phase targets B.**
   Its filter is MERV-13 with a carbon layer.
 
-**Placement.** Purifier B, the Pi with all three sensors, and the cats'
-Litter-Robot 5 share the bedroom. Purifier A is in the living/work room, so
-the PM readings, and any curve built on them, describe the bedroom only.
+**Placement (changing, decided 2026-12-04).** Until now purifier B, the Pi with all
+three sensors, and the cats' Litter-Robot 5 shared the bedroom, and purifier A
+was in the living/work room. The Pi and its sensors are moving to the living
+room next to A, so the PM readings, and the curve built on them, will describe
+A's room. B and the Litter-Robot stay in the bedroom. Keep the SPS30 out of A's
+clean-air outlet, or the curve reads filtered air and underdrives A.
 
 **Controller.** ESP32 DevKit V1 (ESP-WROOM-32, CP2102 USB chip, micro-USB) at
 the purifier, running ESPHome over Wi-Fi. The ESPHome config goes in `purifier/`.
@@ -477,10 +480,16 @@ The Pi's own GPIO is not used for fan control.
 
 ### 6.3 Control policy
 
-- Policy stays server-side. The server computes the target duty from PM and
-  Litter-Robot visits, and the ESP32 polls the server for it every 30 s at
-  `http://192.168.1.15:8081/api/purifier/b/target` (Caddy's LAN-only HTTP
+- Policy stays server-side. The server computes the target duty from PM
+  (purifier A) or a fixed duty (purifier B) plus Litter-Robot visits, and each
+  ESP32 polls the server for it every 30 s at
+  `http://192.168.1.15:8081/api/purifier/{a|b}/target` (Caddy's LAN-only HTTP
   listener, set up in the homelab repo).
+- Purifier A follows the PM curve below, because it shares a room with the
+  sensors. Purifier B runs a **fixed 40%** (`FIXED_PCT` in
+  [server/app/purifier.py](server/app/purifier.py), `reason: "fixed"`) and
+  ignores PM, plus the Litter-Robot boost. Without the curve, B does not react
+  to dust spikes in the bedroom.
 - The ESP32 ramps toward the target by at most 10 points per poll, in either
   direction. It boots at the fallback duty and holds it until the first good
   poll.
@@ -504,19 +513,22 @@ The Pi's own GPIO is not used for fan control.
 - Litter-Robot boost: litter smell is gas, which the SPS30 can't see (PM2.5
   stayed flat or fell after 5 of 6 cat visits on 2026-11-10), so Home
   Assistant reports the visit instead. Its `litter_boost.yaml` package (kept
-  outside the public repos) POSTs `{"minutes": 30}` when the Litter-Robot's
+  outside the public repos) POSTs `{"minutes": 20}` when the Litter-Robot's
   status turns `cst` (cat in), and `{"minutes": 10}` when it returns to `rdy`
   after the clean cycle. Each POST replaces the running boost rather than
-  extending it; 0 clears it.
-- While a boost runs, the target is **100%**, or **70%** from 23:00 to 07:00
+  extending it; 0 clears it. So a boost lasts until 10 minutes after the clean
+  cycle; the 20 minutes only ends it if the return to `rdy` is missed. Only B
+  is boosted (the Litter-Robot is in the bedroom with B).
+- While a boost runs, the target is **100%**, or **60%** from 22:00 to 08:00
   local time because the purifier shares the bedroom, with `reason: "boost"`.
-  A boost never lowers the duty, so a PM spike still goes past 70% at night. The ESP32's normal ramp gets there (about 4 minutes from
-  the floor), so the target still never jumps straight to 100%.
+  A boost never lowers the duty, so on a curve-driven purifier a PM spike
+  still goes past 60% at night. The ESP32's normal ramp gets there (about 3
+  minutes from 40% to 100%), so the target still never jumps straight to 100%.
 - Boosts live in server memory (uvicorn runs one worker). A server restart
-  drops a boost and the curve takes over.
-- Endpoints: `GET /api/purifier/{a|b}/target`, no auth, same curve for both
-  purifiers. `POST /api/purifier/{a|b}/boost`, reachable only on loopback:
-  Caddy rejects POST on the public site and on :8081.
+  drops a boost and the purifier's normal duty takes over.
+- Endpoints: `GET /api/purifier/{a|b}/target`, no auth. `POST
+  /api/purifier/{a|b}/boost`, reachable only on loopback: Caddy rejects POST
+  on the public site and on :8081.
 
 ### 6.4 Steps and status
 
@@ -530,6 +542,7 @@ The Pi's own GPIO is not used for fan control.
 | 5    | Server: target-duty endpoint + noise-aware curve              | DONE 2026-10-31 (deployed)                            |
 | 6    | Close the loop; test the fallback by cutting the Pi's network | DONE 2026-10-31 (fallback tested by blocking :8081)   |
 | 7    | Boost B on Litter-Robot visits, triggered by Home Assistant   | DONE 2026-11-10 (deployed; real visit untested)       |
+| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server done 2026-12-04; Pi move and A's ESP32 NEXT    |
 
 Board state: runs `purifier/purifier-b.yaml` (ESPHome 2026.9.1), hostname
 `purifier-b.local`, 192.168.1.98 via DHCP (not reserved, so it can change),
