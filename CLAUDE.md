@@ -434,7 +434,8 @@ well inside a 12V 2A adapter.
   PWM hub it ran on, which has no input a computer can drive. Its 12V 2A
   adapter feeds both the fans and the ESP32 (through an EY9, see Power), so
   A runs from one cable. Board built and power-tested 2026-12-05; firmware
-  is `purifier/purifier-a.yaml`. Not live yet (6.4, step 8).
+  is `purifier/purifier-a.yaml`. Running on its board under server control
+  since 2026-12-06; the board isn't mounted at the purifier yet.
 - **Purifier B:** built for control from the start; the first one done.
 
 **Placement (changing, decided 2026-12-04).** Until now purifier B, the Pi with all
@@ -554,16 +555,23 @@ The Pi's own GPIO is not used for fan control.
 | 5    | Server: target-duty endpoint + noise-aware curve              | DONE 2026-10-31 (deployed)                            |
 | 6    | Close the loop; test the fallback by cutting the Pi's network | DONE 2026-10-31 (fallback tested by blocking :8081)   |
 | 7    | Boost B on Litter-Robot visits, triggered by Home Assistant   | DONE 2026-11-10 (deployed; real visit untested)       |
-| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server done 2026-12-04; purifier A below              |
+| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server DONE 2026-12-04; A flash+fans DONE 2026-12-06  |
 
 Step 8, purifier A: board built and power-tested 2026-12-05, firmware
-written (`purifier/purifier-a.yaml`). USB flash, fans and the Pi move NEXT.
+written (`purifier/purifier-a.yaml`). USB flash and fans DONE 2026-12-06.
+Until the Pi moves to the living room, A's curve follows the bedroom's PM.
+NEXT: mount A's board at the purifier, then the Pi move.
 
-Board state: runs `purifier/purifier-b.yaml` (ESPHome 2026.9.1), hostname
-`purifier-b.local`, 192.168.1.98 via DHCP (not reserved, so it can change),
-MAC 00:00:5e:00:53:01 (a placeholder: the real MAC stays out of this public
-repo, and the router's client list has it). Updates go over Wi-Fi; see
-`purifier/README.md`.
+Board state: both boards run ESPHome 2026.9.1 and take updates over Wi-Fi
+(see `purifier/README.md`). Their IPs come from DHCP and aren't reserved, so
+they can change. The MACs are placeholders from the RFC 7042 documentation
+range: the real ones stay out of this public repo, and the router's client
+list has them.
+
+- A: `purifier/purifier-a.yaml`, hostname `purifier-a.local`, 192.168.1.10,
+  MAC 00:00:5e:00:53:02.
+- B: `purifier/purifier-b.yaml`, hostname `purifier-b.local`, 192.168.1.97
+  (it was .98 until DHCP moved it), MAC 00:00:5e:00:53:01.
 
 ### 6.5 Gotchas
 
