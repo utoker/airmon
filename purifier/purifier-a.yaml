@@ -1,0 +1,22 @@
+# Purifier A fan controller (CLAUDE.md, Phase 6).
+# common.yaml holds everything both purifiers share. This file adds only what
+# is A's own; ESPHome merges each block below into common.yaml's block of the
+# same name.
+substitutions:
+  # Caddy's LAN-only plain-HTTP listener on the Pi (homelab repo).
+  target_url: http://192.168.1.15:8081/api/purifier/a/target
+
+packages:
+  common: !include common.yaml
+
+esphome:
+  name: purifier-a
+  friendly_name: Purifier A
+
+api:
+  encryption:
+    key: !secret api_encryption_key_a
+
+wifi:
+  ap:
+    ssid: Purifier-A Fallback

@@ -25,7 +25,7 @@ months, tolerant of network outages, and cheap to operate long-term.
 ## Architecture
 
 ```
-     Browser                                       ESP32 at purifier B
+     Browser                                   One ESP32 at each purifier
          |                                                  |
          | HTTPS via Cloudflare                             | GET target duty,
          |                                                  | every 30 s, LAN
@@ -145,7 +145,7 @@ server/
   tests/                           pytest (requirements-dev.txt)
 web/
   src/{App,api}.tsx                React 19 + Recharts SPA
-purifier/                          ESPHome firmware for the purifier's ESP32
+purifier/                          ESPHome firmware for the purifiers' ESP32s
 docs/                              README images
 .github/workflows/                 CI (tests, type check) and deploy to the Pi
 CLAUDE.md                          project brief, phases, gotchas
@@ -227,10 +227,13 @@ the ESP32 can't reach the server, it runs a fixed 40% duty, not a cached
 curve: the server and the PM sensor share the Pi, so no server means no PM
 data for a curve to act on. The Pi's own GPIO isn't used for fan control.
 
-Purifier B runs this way. Its ESP32 ([purifier/](purifier/)) follows the
-server's target, falls back to 40%, reports fan RPM, and gets a boost from
-Home Assistant during Litter-Robot visits. B is in the bedroom, away from the
-PM sensor, so it runs a fixed 40% instead of the curve.
+Purifier B runs this way. Its ESP32 follows the server's target, falls back
+to 40%, reports fan RPM, and gets a boost from Home Assistant during
+Litter-Robot visits. B is in the bedroom, away from the PM sensor, so it runs
+a fixed 40% instead of the curve. Purifier A has run the same way since
+2026-12-06, on a copy of B's controller board, and follows the PM curve. Both
+build from one shared ESPHome config ([purifier/](purifier/)); only the name,
+target URL, hotspot name and API key differ.
 
 `GET /api/purifier/{a|b}/target` returns the fan duty a purifier's ESP32
 should run. For purifier A it averages PM2.5 over the last 5 minutes and maps
@@ -275,11 +278,6 @@ The full wiring diagram, gotchas, and bring-up runbook live in
   PM humidity compensation.
 
 ## Future work
-
-### Purifier A
-
-Purifier A still runs on a knob-controlled fan hub, which nothing can drive
-remotely. It gets the same ESP32 setup as purifier B, using a spare board.
 
 ### Real-time clock
 
