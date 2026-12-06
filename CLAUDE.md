@@ -577,3 +577,7 @@ repo, and the router's client list has it). Updates go over Wi-Fi; see
   `sudo ufw delete deny from <esp32-ip> to any port 8081 proto tcp`.
   Expect 4 `Poll failed` lines (~2 min), Control `fallback`, a ramp toward
   40%, and Control `server` within 30 s of removing the rule.
+- An ESPHome board that no API client (such as Home Assistant) connects to
+  reboots every 15 min (`No clients; rebooting` in its log) unless the api
+  block's `reboot_timeout` is `0s`. Ours sets it in `purifier/common.yaml`.
+  Purifier A hit this; B never did because Home Assistant connects to it.

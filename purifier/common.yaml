@@ -33,6 +33,10 @@ esp32:
 logger:
 
 api:
+  # Fan control comes from the HTTP polls below, and Home Assistant is
+  # optional. Without this, a board no API client connects to reboots every
+  # 15 min, and every boot runs the fans at full speed for a moment.
+  reboot_timeout: 0s
   encryption:
     # Each purifier's file sets its own key. REPLACEME fails the build if one
     # doesn't, rather than leaving the API unencrypted.

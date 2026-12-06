@@ -18,6 +18,9 @@ Each purifier's file pulls in `common.yaml` as an ESPHome package. Change
 shared behavior there, never in one purifier's file, so A and B can't drift
 apart; then install on both.
 
+Home Assistant is optional: `common.yaml` sets the API's `reboot_timeout` to
+`0s`, so a board that nothing connects to doesn't reboot every 15 min.
+
 All commands run from this directory.
 
 ## Setup
