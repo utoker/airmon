@@ -419,21 +419,23 @@ an ESP32 that sits at the purifier. Everything below is confirmed with Umut.
 
 ### 6.1 Hardware
 
-**Purifiers.** Two DIY builds, each PC fans + a MERV-13 filter, each with
-3x ARCTIC P14 Pro PST fans daisy-chained via PST (a pass-through socket on
-each fan). One PWM wire drives all three fans; tach (the RPM signal) comes
-from the head fan only. The PST chain replaces the hub an earlier plan said
-to buy.
+**Purifiers.** Two DIY builds, each PC fans + a MERV-13 filter with a carbon
+layer, each with 3x ARCTIC P14 Pro PST fans daisy-chained via PST (a
+pass-through socket on each fan). One PWM wire drives all three fans; tach
+(the RPM signal) comes from the head fan only. The PST chain replaces the hub
+an earlier plan said to buy.
 
 Fan specs (each): 12V, 0.35 A / 4.2 W max, 400-2500 RPM, **0 RPM below 5%
 PWM duty** (the fans fully stop). Three fans draw ~1.05 A at full speed,
 well inside a 12V 2A adapter.
 
-- **Purifier A:** runs on a knob-controlled 4-pin PWM hub + 12V 2A adapter.
-  A knob hub has no input a computer can drive. Left as is for now; it gets
-  the same setup as B later, using a spare ESP32.
-- **Purifier B:** new, built for control from the start. **This phase targets B.**
-  Its filter is MERV-13 with a carbon layer.
+- **Purifier A:** gets a controller board that copies B's (a spare ESP32
+  DevKit V1, same pins, same 2N2222A), replacing the knob-controlled 4-pin
+  PWM hub it ran on, which has no input a computer can drive. Its 12V 2A
+  adapter feeds both the fans and the ESP32 (through an EY9, see Power), so
+  A runs from one cable. Board built and power-tested 2026-12-05; firmware
+  is `purifier/purifier-a.yaml`. Not live yet (6.4, step 8).
+- **Purifier B:** built for control from the start; the first one done.
 
 **Placement (changing, decided 2026-12-04).** Until now purifier B, the Pi with all
 three sensors, and the cats' Litter-Robot 5 shared the bedroom, and purifier A
@@ -443,7 +445,10 @@ A's room. B and the Litter-Robot stay in the bedroom. Keep the SPS30 out of A's
 clean-air outlet, or the curve reads filtered air and underdrives A.
 
 **Controller.** ESP32 DevKit V1 (ESP-WROOM-32, CP2102 USB chip, micro-USB) at
-the purifier, running ESPHome over Wi-Fi. The ESPHome config goes in `purifier/`.
+each purifier, running ESPHome over Wi-Fi. The ESPHome configs live in
+`purifier/`: `common.yaml` holds everything both boards share;
+`purifier-a.yaml` and `purifier-b.yaml` hold only each one's name, target
+URL, fallback hotspot SSID and API key. Both boards use the same pins:
 
 - D26: PWM out, 25 kHz (the standard frequency for 4-pin PC fans).
 - D33: tach in, held at 3.3V by the ESP32's internal pull-up (no resistor).
@@ -455,8 +460,11 @@ The Pi's own GPIO is not used for fan control.
 
 **Power.**
 
-- Fans: their own 12V 2A adapter, through a panel-mount barrel jack.
-- ESP32: a separate USB charger.
+- Fans: each purifier's own 12V 2A adapter, through a panel-mount barrel jack.
+- ESP32, purifier B: a separate USB charger.
+- ESP32, purifier A: 5V into its VIN pin from an EY9 buck converter (a small
+  board that turns 12V into 5V; measured 5.05V at the VIN socket), fed by the
+  fans' 12V adapter. No USB charger.
 - Grounds joined: the 12V adapter's negative and an ESP32 GND pin connect
   together. A signal voltage only means something relative to a ground, so
   without this the fans cannot read the ESP32's PWM and the ESP32 cannot read
@@ -475,8 +483,12 @@ The Pi's own GPIO is not used for fan control.
     ground, and the ESP32 pin never sees the fan's voltage).
   - Tach only ever pulls its line low, so something must pull it high. Pull it
     up to 3.3V, never higher.
-- Power the ESP32 from USB. Never feed 12V into VIN.
+- Purifier B: power the ESP32 from USB. Purifier A: only the EY9's 5V goes
+  into VIN. Never feed 12V into VIN.
 - Never have the ESP32 plugged into a PC while the 12V wiring is attached.
+- A's ESP32 is flashed off its board. On the board, the EY9 always ties it to
+  the 12V side, so unplug A's adapter and lift the ESP32 out of its header
+  sockets before connecting USB.
 
 ### 6.3 Control policy
 
@@ -542,7 +554,10 @@ The Pi's own GPIO is not used for fan control.
 | 5    | Server: target-duty endpoint + noise-aware curve              | DONE 2026-10-31 (deployed)                            |
 | 6    | Close the loop; test the fallback by cutting the Pi's network | DONE 2026-10-31 (fallback tested by blocking :8081)   |
 | 7    | Boost B on Litter-Robot visits, triggered by Home Assistant   | DONE 2026-11-10 (deployed; real visit untested)       |
-| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server done 2026-12-04; Pi move and A's ESP32 NEXT    |
+| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server done 2026-12-04; purifier A below              |
+
+Step 8, purifier A: board built and power-tested 2026-12-05, firmware
+written (`purifier/purifier-a.yaml`). USB flash, fans and the Pi move NEXT.
 
 Board state: runs `purifier/purifier-b.yaml` (ESPHome 2026.9.1), hostname
 `purifier-b.local`, 192.168.1.98 via DHCP (not reserved, so it can change),
