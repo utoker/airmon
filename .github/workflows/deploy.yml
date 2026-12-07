@@ -56,6 +56,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Before the sign-in, so a build that fails never touches AWS. The same
+      # build as infra/README.md: --pull picks up the base image's security
+      # fixes on every deploy, and provenance and the SBOM are off because
+      # Lambda refuses the image index Docker pushes when either is attached.
+      - name: Build the image
+        run: |
+          docker buildx build --pull --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --tag airmon:deploy --load .
+
       # No stored AWS key. GitHub signs a short-lived token that says "this
       # is a run on utoker/airmon's main branch", and AWS trades it for
       # credentials of the deploy role that last an hour. Done by hand
@@ -105,19 +115,20 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Signed in to AWS as the deploy role."
 
-      # The same build as infra/README.md. --pull picks up the base image's
-      # security fixes on every deploy. Lambda refuses the image index that
-      # Docker pushes when provenance or an SBOM is attached, so both are off.
-      - name: Build and push the image
+      # Pushed quietly: Docker's progress lines name the registry, and its
+      # name starts with the account ID.
+      - name: Push the image
         run: |
           set -euo pipefail
-          image="$ECR_REGISTRY/$ECR_REPOSITORY"
-          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker buildx build --pull --platform linux/amd64 \
-            --provenance=false --sbom=false \
-            --tag "$image:${GITHUB_SHA::7}" --tag "$image:latest" \
-            --push .
-          docker logout "$ECR_REGISTRY"
+          remote="$ECR_REGISTRY/$ECR_REPOSITORY"
+          aws ecr get-login-password \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY" > /dev/null
+          for tag in "${GITHUB_SHA::7}" latest; do
+            docker tag airmon:deploy "$remote:$tag"
+            docker push --quiet "$remote:$tag" > /dev/null
+            echo "Pushed the image as $tag."
+          done
+          docker logout "$ECR_REGISTRY" > /dev/null
 
       # Lambda's answer holds the function's ARN, so it is not printed. The
       # wait ends when the function runs the new image, and fails the job if
