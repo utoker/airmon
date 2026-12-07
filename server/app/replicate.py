@@ -202,8 +202,9 @@ class DynamoWriter:
             if attempt:
                 # Up to 25% longer, so a pass and a backfill that were
                 # throttled together don't come back together.
-                wait = _FIRST_WAIT_S * 2 ** (attempt - 1)
-                self._sleep(wait * (1 + random.random() / 4))
+                wait = _FIRST_WAIT_S * 2 ** (attempt - 1) * (1 + random.random() / 4)
+                log.warning("PutItem failed (%s); trying again in %.1f s", problem, wait)
+                self._sleep(wait)
             try:
                 status, answer = self._post(_PUT_ITEM, request)
             except (OSError, http.client.HTTPException) as e:

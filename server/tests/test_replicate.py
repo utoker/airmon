@@ -499,11 +499,14 @@ def test_a_refused_condition_means_the_stored_bucket_was_kept(aws, writer, waits
     assert len(aws.requests) == 1 and waits == []
 
 
-def test_a_throttled_write_is_tried_again_after_a_growing_wait(aws, writer, waits):
+def test_a_throttled_write_is_tried_again_after_a_growing_wait(aws, writer, waits, caplog):
     aws.answers = [THROTTLED, THROTTLED, OK]
-    assert writer.put(ITEM) is True
+    with caplog.at_level(logging.WARNING, logger="airmon.server.replicate"):
+        assert writer.put(ITEM) is True
     assert len(aws.requests) == 3
     assert 0.5 <= waits[0] <= 0.625 and 1.0 <= waits[1] <= 1.25
+    # Each retry leaves a line in the journal.
+    assert caplog.text.count("ProvisionedThroughputExceededException") == 2
 
 
 def test_a_server_error_and_a_dropped_connection_are_tried_again(aws, writer, waits):
