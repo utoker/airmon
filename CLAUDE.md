@@ -57,7 +57,8 @@ are the only durable copy while the network is down.
 `server.db` on successful send, and the agent recreates an empty buffer on
 first start.
 
-**Cloud replica.** A read-only copy of the dashboard runs on AWS
+**Cloud replica.** A read-only copy of the dashboard runs on AWS at
+`https://cloud.airmon.utoker.com`
 ([docs/cloud-replica.md](docs/cloud-replica.md); read it before touching
 anything there). Every 5 minutes `airmon-replicator.timer` (homelab repo)
 runs `python -m app.replicate` from the server's venv, which pushes the
@@ -68,6 +69,22 @@ nothing else. Neither that file nor `replicator.db` is backed up: after a
 rebuild, make a new key and run `python -m app.replicate --backfill`
 (homelab `docs/recovery.md`, section 12). The Pi stays the system of record
 and never reads from AWS.
+
+A push to `main` deploys to both places once the tests pass
+(`.github/workflows/deploy.yml`): the `deploy` job on the Pi's self-hosted
+runner, and the `deploy-aws` job on a GitHub-hosted runner, which pushes the
+server image and points the replica's Lambda function at it. The two jobs
+must stay independent: the Pi's deploy never waits for the AWS one and
+never fails because of it. The AWS job signs in with GitHub's OIDC token
+and holds no AWS key. Its role's ARN is the Actions secret
+`AWS_DEPLOY_ROLE_ARN`. Workflow logs are public, so nothing in that job may
+print the ARN or the account ID.
+
+The hostname's two DNS records are at Cloudflare, DNS-only, made by hand
+and not managed by Terraform ([infra/README.md](infra/README.md), "The
+hostname"). Never delete the `_...acm-validations.aws` record or switch
+either one to proxied: AWS checks the first at every certificate renewal,
+and Cloudflare's certificate does not cover the name.
 
 **Monitoring.** A healthchecks.io dead-man's switch plus a persistent journal;
 see [docs/monitoring.md](https://github.com/utoker/homelab/blob/main/docs/monitoring.md)
@@ -404,6 +421,7 @@ airmon/
     requirements-cloud.txt  # adds boto3, for the cloud replica only; the Pi's deploy installs nothing
   web/                # Vite + React + Recharts SPA
   infra/              # Terraform for the cloud replica's AWS side; what is applied is in docs/cloud-replica.md
+  .github/workflows/  # ci.yml (tests), deploy.yml (to the Pi and to AWS on a push to main)
   Dockerfile          # server + built SPA in one image: local runs, CI, and the cloud replica on Lambda (docs/cloud-replica.md)
   compose.yaml        # local stack: that image plus app/simulate.py
 ```
@@ -412,7 +430,8 @@ Deploy `pi/` to the Pi (rsync target `/home/umut/airmon/`), `server/` to
 `/home/umut/airmon-server/`, and the built `web/dist/` to `/home/umut/airmon-web/`.
 The git checkout on the Pi lives at `/home/umut/airmon-repo/` on purpose:
 `~/airmon` is a rsync target and would erase the checkout under itself.
-`scripts/deploy-airmon.sh` in the homelab repo does the whole thing.
+`scripts/deploy-airmon.sh` in the homelab repo does the whole thing. The
+AWS side of a deploy is the `deploy-aws` job (see "Cloud replica" above).
 
 **Deployment orchestration for the Pi (systemd units, Caddy reverse proxy, DNS/DDNS,
 security, backups, retention timers) lives in a separate repo: [utoker/homelab](https://github.com/utoker/homelab).**

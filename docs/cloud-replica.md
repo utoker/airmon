@@ -1,11 +1,11 @@
 # Cloud replica plan
 
-Status: approved 2026-12-04. All prerequisites and decisions done 2026-12-07.
-Phases 1 (Docker), 2 (storage interface), 3 (AWS infrastructure) and 4
-(replication) built 2026-12-07. The replica answers at
-<https://d3uh7rt73ve11j.cloudfront.net> with the Pi's minute and hour
-buckets, a few minutes behind the Pi. Phase 5 (deploy, hostname) is not
-built yet. Update the status line and the phase table as phases land.
+Status: approved 2026-12-04. All five phases built 2026-12-07: Docker,
+storage interface, AWS infrastructure, replication, and deploy with the
+hostname. The replica answers at <https://cloud.airmon.utoker.com> with the
+Pi's minute and hour buckets, a few minutes behind the Pi, and a push to
+`main` deploys to it. What is left is optional later work, listed under
+"Open after Phase 5".
 
 ## Problem
 
@@ -154,9 +154,10 @@ per the working agreement in `CLAUDE.md`.
 | 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Done 2026-12-07 |
 | 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Done 2026-12-07 |
 | 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Done 2026-12-07 |
-| 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Not started |
+| 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Done 2026-12-07 |
 
-Optional later: a Cloudflare Worker that fails over at the main URL.
+Optional later: a Cloudflare Worker that fails over at the main URL (see
+"Open after Phase 5").
 
 The open question from the Phase 2 measurement (the dashboard's requests never
 shared a URL, so a CloudFront cache would not hit) is settled: see "The cache
@@ -642,6 +643,124 @@ Notes for Phase 5 and later:
 - If the minute retention changes, change `AIRMON_TIER_MINUTE_DAYS` in both
   units (`airmon-maintenance.service` and `airmon-replicator.service`).
   Items already written keep the `ttl` they have.
+
+## Phase 5 detail
+
+As built (2026-12-07). The hostname was applied and checked before the
+merge, as Phase 3's infrastructure was. The deploy job could not run before
+the merge, because AWS gives the deploy role to a run on `main` only; what
+was tested instead is listed below.
+
+- **The hostname.** <https://cloud.airmon.utoker.com> serves the dashboard.
+  - `infra/certificate.tf` requests a certificate from AWS Certificate
+    Manager (free, renewed by AWS) and waits until it is issued. The
+    distribution then gets the hostname as an alias and serves that
+    certificate. TLS 1.2 is the oldest version accepted
+    (`TLSv1.2_2021`), and the certificate is served by SNI, the free way.
+  - The distribution's own name, `d3uh7rt73ve11j.cloudfront.net`, still
+    answers.
+  - Two DNS records at Cloudflare, both CNAME and both DNS-only: the
+    certificate's validation record, and the hostname pointing at the
+    distribution. They were created through Cloudflare's API with `curl` on
+    the Pi, so the token stayed there. Terraform does not manage them.
+  - The validation record must stay. AWS checks it at every renewal. The
+    homelab repo's `docs/dns.md` lists both records and says so.
+  - The certificate was issued a few minutes after its record was created,
+    and expires 2027-06-23 unless renewed, which AWS does on its own.
+- **The deploy job.** `deploy-aws` in `.github/workflows/deploy.yml`, on a
+  GitHub-hosted runner, on pushes to `main` only, after the tests. Its
+  steps: build the image, sign in to AWS, push the image, point the function
+  at it, warm it, clear CloudFront's cache, check the dashboard loads.
+- **Independent of the Pi.** The Pi's job and the AWS job both need only the
+  tests. Neither names the other, so a failed AWS deploy leaves the Pi's
+  deploy green, and the run as a whole red.
+  - The workflow used to have one concurrency group for the whole run. With
+    a second deploy in the run, the next push's Pi deploy would have queued
+    behind this push's AWS deploy. Each deploy job now has its own group.
+  - The price: two pushes close together can finish their tests out of
+    order, and then the older commit's image is deployed last. The Pi is
+    immune, because its script deploys whatever `main` holds. The next push
+    corrects AWS. Accepted for a repo with one committer.
+- **Signing in.** No stored AWS key and no third-party action. The job asks
+  GitHub for its OIDC token (`ACTIONS_ID_TOKEN_REQUEST_URL`, audience
+  `sts.amazonaws.com`) and calls `aws sts assume-role-with-web-identity`
+  itself. The credentials last an hour. The repo's Actions policy is
+  unchanged.
+- **Nothing identifying in the log.** Workflow logs are public.
+  - The role's ARN is the Actions secret `AWS_DEPLOY_ROLE_ARN`, the only
+    setting stored in GitHub. The job takes the account ID from it, so there
+    is no second secret to keep in step.
+  - The job never asks AWS who it is, and sends the answers that hold an
+    ARN to `/dev/null`.
+  - Docker's push output names the registry, whose name starts with the
+    account ID (8 lines in a test run). So the image is built under a local
+    name, with its full build log, and pushed quietly.
+  - As a backstop the job masks the account ID, the token and the
+    credentials, so GitHub prints `***` for any of them in an error message.
+- **Tags.** Each image is pushed as the commit's short hash and as `latest`.
+  The function is pointed at the hash. `latest` is only what Terraform would
+  create the function from after a rebuild.
+- **Warming.** One request for `/api/health` through CloudFront, with a
+  `since` value no one has sent before. `since` is part of the cache key and
+  the health check ignores it, so the request always reaches the function.
+  Invoking the function directly would have needed a new permission on the
+  deploy role. If the function does not answer `{"status":"ok"}` in three
+  tries, the job fails before the cache is cleared.
+- **No automatic rollback.** A function that fails on the new image fails
+  the job, and the Lambda error alarm fires on real traffic. The image from
+  the deploy before stays in the repository (it keeps two), and
+  `infra/README.md` has the command to go back to it.
+- **The distribution's ID** is written in the workflow file. It is not a
+  secret and holds no account ID. It changes only if the distribution is
+  rebuilt.
+- **The deploy role's policy is unchanged.** Every call the job makes was
+  already allowed.
+
+Tested before the merge:
+
+- **The hostname.** A certificate issued by Amazon for
+  `cloud.airmon.utoker.com` that `curl` accepts with its own CA list;
+  `/api/health`; the page and its script bundle; the last hour's readings,
+  with the newest minute 80 seconds old; HTTP redirects to HTTPS; POST
+  answers 403; a TLS 1.1 connection is refused. `terraform plan` reports no
+  changes after the apply.
+- **The role's policy,** with IAM's policy simulator: the 13 actions the job
+  can call are allowed on the repository, the function and the
+  distribution. 17 others are denied, among them deleting or reconfiguring
+  any of the three, invoking the function, reading or writing the table,
+  and anything in IAM.
+- **The job's steps, run by hand** from the workflow file's own text, with
+  the operator's session standing in for the role: build, push, update,
+  warm, clear the cache, check the dashboard. The function has run that
+  image since. The update took 13 seconds, the warm request 2.5 seconds
+  and the invalidation 22 seconds. No step printed the account ID.
+  CloudTrail's record of that run shows the calls it made: the seven ECR
+  push and pull actions, `UpdateFunctionCode`, `GetFunctionConfiguration`,
+  `CreateInvalidation` and `GetInvalidation`. All are in the role's policy.
+- **The sign-in step, on a GitHub runner,** from a temporary workflow in the
+  pull request (removed before the merge). It ran the job's real step. The
+  token came back, parsed, and said `aud = sts.amazonaws.com` and
+  `sub = repo:utoker/airmon:pull_request`. AWS refused it, as it must
+  refuse a pull request, and the public log did not contain the account ID.
+- Both pytest suites, the web build, the Terraform check and the Docker
+  smoke test, in the pull request's CI.
+
+Only a run on `main` can show: that AWS accepts the token of a run on
+`main` (the trust policy lists `repo:utoker/airmon:ref:refs/heads/main`,
+the same format as the pull request's subject above), and that the role's
+credentials are enough for the real push and update, which the simulator
+and CloudTrail support but do not replace.
+
+## Open after Phase 5
+
+- **No notice on the replica.** The dashboard at the cloud hostname does not
+  say it is a copy, that it has no 5-second tier, or that its newest point
+  is up to 7 minutes old.
+- **No failover at the main URL.** `airmon.utoker.com` still fails when the
+  Pi does. A viewer has to know the cloud hostname. A Cloudflare Worker
+  could send them there.
+- **Not seen yet:** DynamoDB deleting an expired minute item, a real outage
+  and replay through the replicator, and a certificate renewal.
 
 ## Rules for every phase
 

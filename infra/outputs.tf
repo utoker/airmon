@@ -47,6 +47,6 @@ output "ecr_repository_url" {
 }
 
 output "deploy_role_arn" {
-  description = "For Phase 5: store it as a GitHub Actions secret, not a variable"
+  description = "The Actions secret AWS_DEPLOY_ROLE_ARN (README.md). A secret, not a variable"
   value       = aws_iam_role.deploy.arn
 }

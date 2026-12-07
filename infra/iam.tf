@@ -1,4 +1,4 @@
-# Two identities for later phases, both with no way in but the one described.
+# Two identities, both with no way in but the one described.
 # Neither has a password, and nothing here creates an access key.
 
 # --- The deploy role: GitHub Actions, from this repo's main branch ----------
@@ -50,8 +50,9 @@ resource "aws_iam_role" "deploy" {
   assume_role_policy = data.aws_iam_policy_document.deploy_assume.json
 }
 
-# What a deploy does (Phase 5 writes the workflow): push an image, point the
-# function at it, and clear the cached page.
+# What a deploy does (the deploy-aws job in .github/workflows/deploy.yml):
+# push an image, point the function at it, and clear the cached page. If
+# that job gains an AWS call, it needs a line here first.
 data "aws_iam_policy_document" "deploy" {
   statement {
     sid       = "LogInToEcr"
