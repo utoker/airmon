@@ -1,8 +1,10 @@
 # Cloud replica plan
 
 Status: approved 2026-12-04. All prerequisites and decisions done 2026-12-07.
-Phases 1 (Docker) and 2 (storage interface) built 2026-12-07; phases 3 to 5
-are not built yet. Update the status line and the phase table as phases land.
+Phases 1 (Docker) and 2 (storage interface) built 2026-12-07. Phase 3 (AWS
+infrastructure) is written and tested locally, and not applied: nothing
+exists in AWS yet. Phases 4 and 5 are not built. Update the status line and
+the phase table as phases land.
 
 ## Problem
 
@@ -31,13 +33,16 @@ one built from fewer readings. That is the cloud version of the rule in
 Docker image. The server already serves the dashboard when `AIRMON_STATIC_DIR`
 is set, so the image is the same app the Pi runs. The image runs on AWS Lambda
 as a container image, reads from DynamoDB, and sits behind CloudFront.
-CloudFront caches each range response for about 5 minutes so reads stay inside
-the free allowance.
+CloudFront caches each range response for a minute so reads stay inside the
+free allowance (the first plan said 5 minutes; Phase 3 detail has the
+reason).
 
 **Same API, second storage backend.** `GET /api/readings` in
 `server/app/main.py` moves behind a small read interface with two
 implementations: SQLite (the Pi, behavior unchanged) and DynamoDB (the cloud,
-minute and hour tiers only). The dashboard code does not change.
+minute and hour tiers only). The same dashboard build runs in both places.
+Phase 3 changed one thing in it: it rounds the `since` it asks for, so the
+cloud can cache.
 
 **What does not change.** The Pi's live services stay on systemd. The
 production server on the Pi does not move into Docker: the Pi has 2 GB of RAM,
@@ -145,16 +150,15 @@ per the working agreement in `CLAUDE.md`.
 |---|---|---|---|
 | 1. Docker | Multi-stage Dockerfile, compose file with sample data, image build and smoke test in CI | `docker compose up` serves airmon locally with charts | Done 2026-12-07 |
 | 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Done 2026-12-07 |
-| 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Not started |
+| 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Written and tested locally 2026-12-07; not applied |
 | 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Not started |
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Not started |
 
 Optional later: a Cloudflare Worker that fails over at the main URL.
 
-Open question for Phase 3, from the Phase 2 measurement: a 24-hour minute query
-(1,440 items) costs about 48 read units, and the dashboard's requests never
-share a URL, so the 5-minute CloudFront cache in the design would not hit. See
-"Read cost" under Phase 2 detail.
+The open question from the Phase 2 measurement (the dashboard's requests never
+shared a URL, so a CloudFront cache would not hit) is settled: see "The cache
+gap" under Phase 3 detail.
 
 ## Phase 1 detail
 
@@ -299,6 +303,128 @@ As built (2026-12-07):
   already lets a bucket grow. DynamoDB deletes expired items some time after
   they expire (typically within a few days, by its documentation), so the
   replica can briefly serve minute buckets the Pi has already pruned.
+
+## Phase 3 detail
+
+Written and tested locally 2026-12-07. **Not applied:** `terraform apply` has
+not run, so nothing below exists in AWS yet, and the numbers that need the
+real services (read units on the real table, cold start, image size in ECR,
+the URL) are still to be measured.
+
+- **Layout.** `infra/` holds the Terraform, one file per piece, and
+  `infra/README.md` has the commands, including the three-step first build
+  (Lambda can't create a function before its image is in the repository).
+  A plan against the empty account shows 22 resources to create.
+- **The cache gap.** Closed in the dashboard. It rounds the `since` it asks
+  for down to a 5-minute boundary, then drops the points before the window it
+  wanted, so the Pi shows exactly what it did before. Every poll in the same
+  5 minutes now has the same URL (checked in a browser: three polls, one
+  URL, 720 points for the hour). CloudFront caches `/api/*` by `since`,
+  `until` and `resolution` and nothing else, for 60 seconds
+  (`api_cache_seconds`).
+  - Why not a CloudFront Function that rounds at the edge: it would run on
+    every request (2 million a month are free, and one open dashboard polls
+    518,000 times a month), it would not stop a client that varies `since`
+    on purpose, and it is one more piece of code to test and deploy.
+  - Why 60 seconds and not 5 minutes: the replicator will push every 5
+    minutes. A cache entry filled just before a push would hide that push for
+    its whole life, so a 5-minute cache puts the replica up to 10 minutes
+    behind the Pi. At 60 seconds the 24-hour view costs 48 read units a
+    minute, under 1 a second of the 25.
+  - A client that sends unrounded times still gets an answer; it just misses
+    the cache.
+- **One image.** The Dockerfile now installs `requirements-cloud.txt` and
+  copies in the Lambda Web Adapter 1.1.0, which turns Lambda's requests into
+  plain HTTP for uvicorn. The function's environment sets
+  `AIRMON_STORE=dynamodb`. Local runs and CI use the same image and neither
+  addition. The image is 310 MB unpacked.
+- **The function.** x86_64 (what GitHub's runners build without emulation),
+  512 MB, 15-second timeout, at most 5 copies at once
+  (`lambda_reserved_concurrency`). Its function URL only accepts requests
+  signed by this project's CloudFront distribution (origin access control,
+  `AWS_IAM`), so the URL itself answers 403. Lambda now wants two
+  permissions for that: `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`.
+- **Failing fast.** Three settings on the function, each for a failure seen
+  or expected:
+  - boto3 tries a DynamoDB call twice, not its default of up to 10 times
+    with long waits, so a throttled read fails in under a second.
+  - The adapter reports a 5xx answer as a failed invocation
+    (`AWS_LWA_ERROR_STATUS_CODES`). Otherwise Lambda counts it as a success
+    and the alarm never sees it.
+  - The adapter opens a new connection to uvicorn for each request
+    (`AWS_LWA_POOL_IDLE_TIMEOUT_SECONDS=0`). Under the Lambda emulator, the
+    request after a failed one failed too: uvicorn closes the connection
+    after an unhandled error, and the adapter reused the dead one.
+- **CloudFront.** Pay-as-you-go with the always-free tier, CloudFront's own
+  `cloudfront.net` name and certificate for now, GET and HEAD only. Three
+  cache rules: `/api/*` as above, `/assets/*` for a day (Vite names those
+  files by content hash), everything else (the page) for a minute.
+- **The alarm.** `airmon-replica-lambda-errors`: one or more failed or
+  refused requests in 5 minutes (Lambda's `Errors` plus `Throttles`). It
+  notifies an SNS topic. Email is off until an address is passed in
+  (`alarm_email`), because the address must not be in this repo.
+- **The deploy role.** `airmon-deploy`, assumed by GitHub Actions through
+  OIDC from this repo's `main` branch only. It may push the image, update
+  the function and clear the cached page. The repo was created on
+  2026-07-14, one day before GitHub's cutoff, so its tokens use the older
+  subject format; the role also accepts the newer one with fixed IDs.
+- **The replicator's user.** `airmon-replicator`: `PutItem` and `UpdateItem`
+  on the table, nothing else, no key yet.
+
+Checked and not used:
+
+- **CloudFront's flat-rate Free plan.** It has no overage charges at all and
+  includes a firewall, which would suit this project. It does not allow
+  custom cache rules below the Business plan (200 USD a month), and no
+  AWS-managed rule fits: the one that caches by query string also forwards
+  the viewer's `Host` header, which a function URL rejects. Its allowance is
+  also 1 million requests a month, about two open dashboards.
+- **Lambda Web Functions** (announced October 2026: Lambda serves HTTP
+  without an adapter). Not evaluated further. The plan is built around the
+  Phase 1 image behind a function URL, and both are still current and
+  documented.
+
+What can cost money: nothing in normal use. Pay-as-you-go means a flood of
+requests is billed past the free tier (CloudFront: 10 million requests a
+month, then about 1 USD per million; Lambda: 1 million requests and 400,000
+GB-seconds a month). The concurrency cap bounds the Lambda side, DynamoDB
+throttles and never charges, and the account's zero-spend budget emails at
+0.01 USD.
+
+Tested locally, with nothing in AWS:
+
+- The image under AWS's Lambda Runtime Interface Emulator 1.38, the way
+  Lambda runs it: read-only file system, a user the image doesn't know, the
+  function's environment, DynamoDB Local as the table.
+  - All four dashboard views, the page and its script bundle answer through
+    the adapter.
+  - The 24-hour answer is 0.9 MB of JSON; Lambda's limit is 6 MB.
+  - A failed table read comes back as a failed invocation in 0.2 seconds.
+- `terraform validate`, and a plan against the real account.
+- Both pytest suites, the web build, and the compose smoke test.
+
+CI gained a pull-request-only job that checks Terraform formatting and
+validates `infra/`, and the Docker job now checks the image has boto3, the
+adapter, and files any user can read.
+
+Notes for Phase 4:
+
+- The table is `airmon-replica`. Put `ttl` (epoch seconds) on minute items
+  only; DynamoDB deletes on that attribute.
+- The replicator's key: `aws iam create-access-key --user-name
+  airmon-replicator`, straight into `/etc/homelab/aws-replicator.env` on the
+  Pi.
+
+Notes for Phase 5:
+
+- `terraform output deploy_role_arn` is the secret to store.
+- A deploy is: push the image, `aws lambda update-function-code`, then
+  invalidate `/*`. Without the invalidation, a cached page can point at
+  script files the new image no longer has, for up to a minute.
+- Terraform ignores the function's image after creating it, so a deploy and
+  an `apply` don't fight.
+- The hostname needs a certificate and an alias on the distribution
+  (`viewer_certificate` and `aliases` in `infra/cloudfront.tf`).
 
 ## Rules for every phase
 

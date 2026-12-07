@@ -76,6 +76,12 @@ resource "aws_lambda_function" "replica" {
       # the server as a failed invocation. Without this Lambda counts it as a
       # success and the alarm in monitoring.tf never sees it.
       AWS_LWA_ERROR_STATUS_CODES = "500-599"
+
+      # A new connection to the server for each request. uvicorn closes a
+      # connection after an unhandled error, and the adapter would send the
+      # next request down the dead one and fail it too (seen under the Lambda
+      # emulator). The connection is to localhost, so a new one costs nothing.
+      AWS_LWA_POOL_IDLE_TIMEOUT_SECONDS = "0"
     }
   }
 
