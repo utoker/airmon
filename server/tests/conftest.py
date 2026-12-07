@@ -153,9 +153,9 @@ def put_items(dynamodb, table):
 def copy_buckets(db_file, put_items):
     """Copy every minute and hour bucket SQLite serves into the table.
 
-    This stands in for the replicator, which phase 4 of
-    docs/cloud-replica.md builds. It copies the bucket in progress too, which
-    the replicator won't.
+    This stands in for the replicator (app/replicate.py, tested in
+    test_replicate.py), so the read tests don't depend on it. It copies the
+    minute in progress too, which the replicator leaves for its next pass.
     """
     everything = (datetime(1970, 1, 1, tzinfo=timezone.utc),
                   datetime(9999, 1, 1, tzinfo=timezone.utc))

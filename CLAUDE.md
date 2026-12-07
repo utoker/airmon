@@ -40,6 +40,7 @@ that repo owns "where and how it runs".
 
 - `/srv/data/airmon/buffer.db`: Pi-side offline queue (agent process, `AIRMON_BUFFER_DB`).
 - `/srv/data/airmon/server.db`: server-side storage-of-record (FastAPI process, `AIRMON_DB_PATH`).
+- `/srv/data/airmon/replicator.db`: the cloud replicator's watermark (`AIRMON_REPLICA_STATE`).
 - `/srv/data/backups/`: nightly `server-*.db.gz` snapshots, mirrored to R2.
 
 The env vars are set on the systemd units in the homelab repo. Nothing lives
@@ -56,9 +57,22 @@ are the only durable copy while the network is down.
 `server.db` on successful send, and the agent recreates an empty buffer on
 first start.
 
+**Cloud replica.** A read-only copy of the dashboard runs on AWS
+([docs/cloud-replica.md](docs/cloud-replica.md); read it before touching
+anything there). Every 5 minutes `airmon-replicator.timer` (homelab repo)
+runs `python -m app.replicate` from the server's venv, which pushes the
+minute and hour buckets that changed to the DynamoDB table `airmon-replica`.
+It only reads `server.db`. Its AWS key is in
+`/etc/homelab/aws-replicator.env` and may write items to that table and
+nothing else. Neither that file nor `replicator.db` is backed up: after a
+rebuild, make a new key and run `python -m app.replicate --backfill`
+(homelab `docs/recovery.md`, section 12). The Pi stays the system of record
+and never reads from AWS.
+
 **Monitoring.** A healthchecks.io dead-man's switch plus a persistent journal;
 see [docs/monitoring.md](https://github.com/utoker/homelab/blob/main/docs/monitoring.md)
-in the homelab repo.
+in the homelab repo. A second check, `airmon-replicator`, is pinged after
+each replication pass that succeeds.
 
 ---
 
@@ -382,7 +396,8 @@ airmon/
     tests/            # pytest, no hardware; requirements-dev.txt
   server/
     app/{main.py, schema.py, db.py, tx.py, store.py, rollup.py, maintenance.py, repair.py, purifier.py}
-    app/dynamo.py     # DynamoDB read store for the cloud replica (docs/cloud-replica.md); the Pi never loads it
+    app/dynamo.py     # DynamoDB read store for the cloud replica (docs/cloud-replica.md); the Pi's server never loads it
+    app/replicate.py  # pushes minute and hour buckets to the replica's table every 5 minutes; standard library only, no boto3
     app/simulate.py   # made-up readings for local runs; never point it at the real server
     tests/            # pytest; requirements-dev.txt
     requirements.txt  # fastapi, uvicorn
