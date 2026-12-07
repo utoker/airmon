@@ -193,4 +193,19 @@ def create_app(store: ReadingStore | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def _replica_store() -> ReadingStore | None:
+    """The store AIRMON_STORE names: None for sqlite (the default: the Pi and
+    its own database), or the cloud replica's DynamoDB table."""
+    kind = os.environ.get("AIRMON_STORE", "sqlite")
+    if kind == "sqlite":
+        return None
+    if kind == "dynamodb":
+        # Imported here, not at the top: the Pi's deploy copies code and
+        # installs nothing, so its server must never need boto3.
+        from .dynamo import DynamoStore
+
+        return DynamoStore.from_env()
+    raise RuntimeError(f"AIRMON_STORE must be sqlite or dynamodb, not {kind!r}")
+
+
+app = create_app(_replica_store())

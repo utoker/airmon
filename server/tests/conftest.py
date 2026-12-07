@@ -1,13 +1,29 @@
-"""Shared fixtures: a fresh server.db per test, and a way to fill it."""
+"""Shared fixtures: a fresh server.db per test, a way to fill it, and the
+read API over each store."""
+import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, purifier
-from app.main import app
+from app import db, dynamo, purifier
+from app.main import app, create_app
+from app.store import HOUR, MINUTE, SqliteStore
 from app.tx import transaction
+
+
+@pytest.fixture(autouse=True)
+def no_real_aws(monkeypatch):
+    """This machine may hold a real AWS session. No test may use it: with
+    made-up credentials in the environment, a client that somehow pointed at
+    AWS would be refused."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    for var in ("AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_REGION"):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture
@@ -58,3 +74,123 @@ def add_samples(conn):
             )
 
     return add
+
+
+# --- The cloud replica's store, on DynamoDB Local --------------------------------
+#
+# DynamoDB Local keeps a separate set of tables per access key and region, so
+# every client here uses the same made-up key and us-east-1.
+
+@pytest.fixture(scope="session")
+def dynamodb_endpoint():
+    """Where DynamoDB Local listens, from AIRMON_TEST_DYNAMODB_ENDPOINT.
+
+    Without it, the tests that need DynamoDB are skipped. Not in CI, though:
+    a skip there would let a broken store through.
+    """
+    endpoint = os.environ.get("AIRMON_TEST_DYNAMODB_ENDPOINT")
+    if not endpoint:
+        if os.environ.get("CI"):
+            pytest.fail("AIRMON_TEST_DYNAMODB_ENDPOINT is not set in CI")
+        pytest.skip("needs DynamoDB Local: set AIRMON_TEST_DYNAMODB_ENDPOINT (see README.md)")
+    # Only ever a local emulator, never AWS.
+    assert urlsplit(endpoint).hostname in ("localhost", "127.0.0.1"), endpoint
+    return endpoint
+
+
+@pytest.fixture(scope="session")
+def dynamodb_client(dynamodb_endpoint):
+    """Makes a client for DynamoDB Local."""
+    import boto3
+
+    def make():
+        return boto3.client(
+            "dynamodb",
+            endpoint_url=dynamodb_endpoint,
+            region_name="us-east-1",
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+        )
+
+    return make
+
+
+@pytest.fixture(scope="session")
+def dynamodb(dynamodb_client):
+    return dynamodb_client()
+
+
+@pytest.fixture
+def table(dynamodb):
+    """A new, empty replica table."""
+    name = f"airmon-test-{uuid.uuid4().hex[:12]}"
+    dynamodb.create_table(
+        TableName=name,
+        KeySchema=dynamo.KEY_SCHEMA,
+        AttributeDefinitions=dynamo.ATTRIBUTE_DEFINITIONS,
+        BillingMode="PAY_PER_REQUEST",
+    )
+    yield name
+    dynamodb.delete_table(TableName=name)
+
+
+@pytest.fixture
+def put_items(dynamodb, table):
+    """Write items to the table, 25 to a request (BatchWriteItem's limit)."""
+
+    def put(items: list[dict]) -> None:
+        for i in range(0, len(items), 25):
+            result = dynamodb.batch_write_item(
+                RequestItems={table: [{"PutRequest": {"Item": item}} for item in items[i:i + 25]]}
+            )
+            assert not result["UnprocessedItems"]
+
+    return put
+
+
+@pytest.fixture
+def copy_buckets(db_file, put_items):
+    """Copy every minute and hour bucket SQLite serves into the table.
+
+    This stands in for the replicator, which phase 4 of
+    docs/cloud-replica.md builds. It copies the bucket in progress too, which
+    the replicator won't.
+    """
+    everything = (datetime(1970, 1, 1, tzinfo=timezone.utc),
+                  datetime(9999, 1, 1, tzinfo=timezone.utc))
+
+    def copy() -> None:
+        for tier in (MINUTE, HOUR):
+            put_items([dynamo.to_item(tier, p) for p in SqliteStore().read(tier, *everything)])
+
+    return copy
+
+
+class Replica:
+    """A TestClient for the read-only replica. Every GET first copies
+    SQLite's buckets to DynamoDB, so a test fills SQLite the usual way
+    (add_samples, rollup) and reads the same data back from either store."""
+
+    def __init__(self, client: TestClient, copy_buckets):
+        self._client = client
+        self._copy_buckets = copy_buckets
+
+    def get(self, url, **kwargs):
+        self._copy_buckets()
+        return self._client.get(url, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+@pytest.fixture
+def replica(dynamodb, table, copy_buckets):
+    with TestClient(create_app(dynamo.DynamoStore(table, dynamodb))) as c:
+        yield Replica(c, copy_buckets)
+
+
+@pytest.fixture(params=["sqlite", "dynamodb"])
+def api(request):
+    """The read API over each store in turn: the Pi's server on SQLite, then
+    the replica on DynamoDB. A test that takes this must pass on both."""
+    return request.getfixturevalue("client" if request.param == "sqlite" else "replica")
