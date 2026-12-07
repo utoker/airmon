@@ -108,23 +108,28 @@ class SqliteStore:
             raw_first = conn.execute(
                 "SELECT MIN(captured_at) FROM readings"
             ).fetchone()[0]
-            rows: list = []
-            if raw_first is None or since_iso >= raw_first:
+            if raw_first is not None and since_iso >= raw_first:
                 rows = rollup.query_aggregated(conn, bucket_fmt, since_iso, until_iso)
             else:
                 # Split: pre-rolled for old buckets, on-the-fly for buckets that
                 # still have raw rows, at the bucket containing raw_first. Raw
                 # is pruned on hour boundaries (maintenance.py), so that bucket
                 # still has all of its raw rows and the fresh side doesn't
-                # emit a partial bucket.
-                split_iso = conn.execute(
-                    f"SELECT strftime('{bucket_fmt}', ?)", (raw_first,)
-                ).fetchone()[0]
+                # emit a partial bucket. With no raw rows left, everything
+                # comes from the pre-rolled table.
+                if raw_first is None:
+                    split_iso = until_iso
+                else:
+                    split_iso = conn.execute(
+                        f"SELECT strftime('{bucket_fmt}', ?)", (raw_first,)
+                    ).fetchone()[0]
+                # The pre-rolled part stops at `until` when the range ends
+                # before the split; the on-the-fly part is then empty.
                 old_rows = conn.execute(
                     f"SELECT * FROM {table} "
                     f"WHERE bucket_start >= ? AND bucket_start < ? "
                     f"ORDER BY bucket_start ASC",
-                    (since_iso, split_iso),
+                    (since_iso, min(split_iso, until_iso)),
                 ).fetchall()
                 new_rows = rollup.query_aggregated(conn, bucket_fmt, split_iso, until_iso)
                 rows = list(old_rows) + list(new_rows)

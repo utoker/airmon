@@ -87,6 +87,59 @@ def test_last_week_stitches_stored_hours_onto_fresh_ones(client, conn, add_sampl
     assert fresh[0]["n"] == 720
 
 
+# --- Ranges the raw rows don't cover ----------------------------------------------
+
+T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+
+def starts(body):
+    return [r["captured_at"] for r in body["readings"]]
+
+
+@pytest.fixture
+def ten_hours_two_still_raw(conn, add_samples):
+    """Ten hours of history from T0. Raw rows remain for the last two only;
+    the first eight are in the minute and hour tiers."""
+    add_samples(T0, 10 * 720)
+    rollup.backfill_all(conn, T0 + 10 * HOUR)
+    assert rollup.prune_raw(conn, T0 + 8 * HOUR).deleted == 8 * 720
+
+
+def test_until_bounds_a_range_older_than_raw(client, ten_hours_two_still_raw):
+    # Before: `until` only bounded the on-the-fly part, so every stored
+    # bucket up to the oldest raw row came back, 8 hours of them here.
+    body = get(client, T0, until=(T0 + 2 * HOUR).isoformat(), resolution="1h")
+    assert starts(body) == [T0.isoformat(), (T0 + HOUR).isoformat()]
+    body = get(client, T0 + HOUR, until=(T0 + 2 * HOUR).isoformat(), resolution="1m")
+    assert body["count"] == 60
+    assert starts(body)[0] == (T0 + HOUR).isoformat()
+    assert starts(body)[-1] == (T0 + HOUR + 59 * timedelta(minutes=1)).isoformat()
+
+
+def test_stored_buckets_are_picked_by_their_start(client, ten_hours_two_still_raw):
+    # A stored bucket can't be cut, so a range gets the buckets that start
+    # inside it.
+    body = get(client, T0 + timedelta(minutes=30),
+               until=(T0 + timedelta(hours=2, minutes=30)).isoformat(), resolution="1h")
+    assert starts(body) == [(T0 + HOUR).isoformat(), (T0 + 2 * HOUR).isoformat()]
+
+
+def test_until_inside_the_raw_rows_still_stitches(client, ten_hours_two_still_raw):
+    body = get(client, T0 + 6 * HOUR, until=(T0 + 9 * HOUR).isoformat(), resolution="1h")
+    assert starts(body) == [(T0 + h * HOUR).isoformat() for h in (6, 7, 8)]
+    assert [r["n"] for r in body["readings"]] == [720, 720, 720]
+
+
+def test_stored_tiers_are_served_when_no_raw_rows_remain(client, conn, add_samples):
+    # The agent has been down for longer than raw rows are kept.
+    add_samples(T0, 3 * 720)
+    rollup.backfill_all(conn, T0 + 3 * HOUR)
+    assert rollup.prune_raw(conn, T0 + 3 * HOUR).deleted == 3 * 720
+    body = get(client, T0, until=(T0 + 3 * HOUR).isoformat(), resolution="1h")
+    assert starts(body) == [(T0 + h * HOUR).isoformat() for h in range(3)]
+    assert get(client, T0, until=(T0 + 3 * HOUR).isoformat())["count"] == 180  # 1m
+
+
 def test_bad_resolution_is_rejected(client):
     r = client.get("/api/readings", params={"since": now_utc().isoformat(), "resolution": "10s"})
     assert r.status_code == 400
