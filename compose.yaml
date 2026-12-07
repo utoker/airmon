@@ -1,0 +1,30 @@
+# airmon on your own machine, no sensors needed: the server and dashboard
+# from the Dockerfile, plus a simulator that posts made-up readings so the
+# charts have data. See "Run it locally with Docker" in README.md.
+#
+#   docker compose up --build    then open http://localhost:8000
+#   docker compose down -v       stop, and delete the sample database
+name: airmon
+
+services:
+  server:
+    build: .
+    image: airmon:local
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - data:/data
+
+  simulator:
+    build: . # the same image as the server; the second build is all cache
+    image: airmon:local
+    command: ["python", "-m", "app.simulate", "--url", "http://server:8000/api", "--days", "7", "--follow"]
+    init: true # so docker compose down stops it at once
+    healthcheck:
+      disable: true # the image's check is for the server
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  data:

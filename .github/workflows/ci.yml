@@ -59,3 +59,51 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run build
+
+  docker:
+    name: Docker image build and smoke test
+    # Pull requests only. When Deploy calls this workflow (a push to main or a
+    # manual run), the event is push or workflow_dispatch, so this job is
+    # skipped and the Pi deploy doesn't wait on it.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # compose.yaml builds the image from the Dockerfile and starts it next
+      # to the simulator, so this run covers the local setup too.
+      - name: Build the image and start it
+        run: docker compose up --build --detach --wait --wait-timeout 120
+      - name: Smoke test
+        run: |
+          python3 - <<'EOF'
+          import json, re, time, urllib.request
+
+          def get(path):
+              with urllib.request.urlopen("http://localhost:8000" + path, timeout=10) as r:
+                  return r.read()
+
+          assert json.loads(get("/api/health")) == {"status": "ok"}
+
+          # The simulator posts the newest hour first, so the default range
+          # (the last hour) fills within seconds.
+          for _ in range(30):
+              readings = json.loads(get("/api/readings"))
+              if readings["count"]:
+                  break
+              time.sleep(1)
+          assert readings["resolution"] == "5s" and readings["count"] > 0, readings
+          latest = readings["readings"][-1]
+          assert latest["pm25"] is not None and latest["co2_ppm"] is not None, latest
+
+          # The dashboard, and the script bundle it loads.
+          html = get("/").decode()
+          assert '<div id="root"></div>' in html, html
+          get(re.search(r'/assets/[^"]+\.js', html).group())
+          print(f"ok: {readings['count']} readings in the last hour, dashboard served")
+          EOF
+
+          # The server runs as the image's non-root user.
+          test "$(docker compose exec -T server id -u)" = 10001
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color
