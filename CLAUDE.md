@@ -382,9 +382,12 @@ airmon/
     tests/            # pytest, no hardware; requirements-dev.txt
   server/
     app/{main.py, schema.py, db.py, tx.py, rollup.py, maintenance.py, repair.py, purifier.py}
+    app/simulate.py   # made-up readings for local runs; never point it at the real server
     tests/            # pytest; requirements-dev.txt
     requirements.txt  # fastapi, uvicorn
   web/                # Vite + React + Recharts SPA
+  Dockerfile          # server + built SPA in one image, for local runs and CI (docs/cloud-replica.md)
+  compose.yaml        # local stack: that image plus app/simulate.py
 ```
 
 Deploy `pi/` to the Pi (rsync target `/home/umut/airmon/`), `server/` to

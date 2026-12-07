@@ -1,0 +1,20 @@
+# An allowlist: the image needs only the dashboard's sources and the server
+# package. Everything else stays out of the build context, including
+# purifier/.esphome/ (hundreds of MB of firmware builds),
+# purifier/secrets.yaml, virtual environments, .git and .claude/.
+*
+!server/app/
+!server/requirements.txt
+!web/
+
+# Local leftovers inside the allowed paths.
+**/node_modules/
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/*.db
+**/*.db-*
+**/*.sqlite*
+web/dist/
+web/tsconfig.tsbuildinfo

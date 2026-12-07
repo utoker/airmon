@@ -142,14 +142,41 @@ server/
   app/maintenance.py               daily rollup + checked prune + vacuum
   app/repair.py                    rebuild short hours from the minute tier
   app/purifier.py                  PM2.5 curve + boost -> purifier fan duty
+  app/simulate.py                  made-up readings for local runs
   tests/                           pytest (requirements-dev.txt)
 web/
   src/{App,api}.tsx                React 19 + Recharts SPA
 purifier/                          ESPHome firmware for the purifiers' ESP32s
-docs/                              README images
-.github/workflows/                 CI (tests, type check) and deploy to the Pi
+docs/                              README images, cloud replica plan
+.github/workflows/                 CI (tests, type check, image smoke test) and deploy to the Pi
+Dockerfile                         server + built dashboard in one image
+compose.yaml                       local run: that image plus the simulator
 CLAUDE.md                          project brief, phases, gotchas
 ```
+
+## Run it locally with Docker
+
+No sensors needed:
+
+```bash
+docker compose up --build
+```
+
+Then open <http://localhost:8000>. [compose.yaml](compose.yaml) runs the
+server and the dashboard from one image ([Dockerfile](Dockerfile)), next to a
+simulator ([server/app/simulate.py](server/app/simulate.py)) that posts
+made-up readings to `POST /api/readings` the way the agent does: in batches,
+one UUID per reading. It first fills the last 7 days, newest readings first
+so the default one-hour view has data within seconds, then posts a reading
+every 5 seconds. Each UUID comes from the reading's timestamp, so a restart
+only fills the gap. The database lives in a named volume, and
+`docker compose down -v` deletes it.
+
+The image builds for amd64 and arm64, runs as a non-root user, and reads the
+same environment variables as the server on the Pi (it sets `AIRMON_DB_PATH`
+and `AIRMON_STATIC_DIR` itself). The Pi doesn't use it: its server still runs
+under systemd. For dashboard work, `npm run dev` in `web/` proxies `/api` to
+port 8000, so it runs against this stack with hot reload.
 
 ## Running locally
 
@@ -188,8 +215,9 @@ npm run dev
 npm run typecheck
 ```
 
-CI runs both pytest suites and the web type check and build on every pull
-request, and the deploy to the Pi waits for them.
+CI runs both pytest suites, the web type check and build, and the Docker
+image build and smoke test on every pull request, and the deploy to the Pi
+waits for them.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):
@@ -212,6 +240,7 @@ All runtime config is environment variables. The interesting ones:
 | `AIRMON_SPS30_DEVICE` | `/dev/ttyAMA3` | Serial device for PM sensor |
 | `AIRMON_BUFFER_DB` | `~/.local/state/airmon/buffer.db` | Pi-side offline queue |
 | `AIRMON_DB_PATH` | (server side) | Server storage-of-record |
+| `AIRMON_STATIC_DIR` | (none) | Built dashboard for the server to serve |
 | `AIRMON_TIER_RAW_DAYS` | `14` | Retention for 5s samples |
 | `AIRMON_TIER_MINUTE_DAYS` | `90` | Retention for per-minute aggregates |
 | `AIRMON_BUFFER_RETENTION_DAYS` | `7` | Retention for sent rows in buffer.db |
