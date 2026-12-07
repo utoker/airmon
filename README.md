@@ -139,6 +139,7 @@ server/
   app/db.py                        SQLite connection, schema, batch insert
   app/store.py                     read interface behind GET /api/readings, SQLite store
   app/dynamo.py                    DynamoDB store for the same interface (cloud replica, in progress)
+  app/replicate.py                 pushes minute and hour buckets to the cloud replica's table
   app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum
@@ -207,10 +208,14 @@ pytest
 
 `GET /api/readings` reads through a small store interface with two
 implementations: SQLite, which the Pi runs, and DynamoDB, for a read-only
-cloud copy of the dashboard that is being built: its AWS side exists
-([infra/](infra/)), with no data in it yet
-([docs/cloud-replica.md](docs/cloud-replica.md)). The read tests run against
-both. The DynamoDB half needs DynamoDB Local, an emulator that runs on your
+cloud copy of the dashboard that is being built
+([docs/cloud-replica.md](docs/cloud-replica.md)). Its AWS side exists
+([infra/](infra/)), and every 5 minutes the Pi pushes the minute and hour
+buckets that changed to it
+([server/app/replicate.py](server/app/replicate.py)). It has no hostname of
+its own yet and is not deployed automatically. The read tests run against
+both stores, and the replicator's tests write through the real wire format.
+The DynamoDB half needs DynamoDB Local, an emulator that runs on your
 machine and never contacts AWS; without it those tests are skipped:
 ```bash
 docker run --rm -d -p 127.0.0.1:8001:8000 amazon/dynamodb-local:3.3.2
@@ -263,7 +268,8 @@ All runtime config is environment variables. The interesting ones:
 | `AIRMON_STATIC_DIR` | (none) | Built dashboard for the server to serve |
 | `AIRMON_STORE` | `sqlite` | Where `GET /api/readings` reads from. `dynamodb` makes the server a read-only replica (see [server/app/dynamo.py](server/app/dynamo.py)) |
 | `AIRMON_TIER_RAW_DAYS` | `14` | Retention for 5s samples |
-| `AIRMON_TIER_MINUTE_DAYS` | `90` | Retention for per-minute aggregates |
+| `AIRMON_TIER_MINUTE_DAYS` | `90` | Retention for per-minute aggregates, on the Pi and in the cloud replica |
+| `AIRMON_REPLICA_STATE` | `replicator.db` next to the server's database | Where the replicator keeps its place (see [server/app/replicate.py](server/app/replicate.py) for the rest of its settings) |
 | `AIRMON_BUFFER_RETENTION_DAYS` | `7` | Retention for sent rows in buffer.db |
 | `AIRMON_PURIFIER_FALLBACK_PCT` | `40` | Purifier fan duty when there is no recent PM2.5 |
 

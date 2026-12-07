@@ -85,8 +85,8 @@ Terraform creates the function but ignores its image afterwards, so an
 ## Not managed here
 
 - The state bucket (made by hand, so Terraform can't delete its own state).
-- The replicator's access key. Phase 4 makes it with the CLI: Terraform would
-  store the secret in its state.
+- The replicator's access key. It was made with the CLI in Phase 4 and exists
+  only on the Pi: Terraform would store the secret in its state.
 - The account's zero-spend budget.
 - Who the alarm emails. The address stays out of this repo, so it is one
   command, run once, and then a click on the link AWS sends:
@@ -99,5 +99,8 @@ Terraform creates the function but ignores its image afterwards, so an
 ## Taking it down
 
 `terraform destroy` removes everything above. The repository must be empty
-first (`aws ecr batch-delete-image`), and the table's data goes with the
-table; the replicator's backfill (Phase 4) can rebuild it from the Pi.
+first (`aws ecr batch-delete-image`), and so must the replicator's key list
+(`aws iam delete-access-key --user-name airmon-replicator`): AWS won't delete
+a user that still has a key. The table's data goes with the table; the
+replicator's backfill (`python -m app.replicate --backfill` on the Pi) can
+rebuild it.

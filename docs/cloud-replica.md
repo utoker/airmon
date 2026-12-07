@@ -1,9 +1,10 @@
 # Cloud replica plan
 
 Status: approved 2026-12-04. All prerequisites and decisions done 2026-12-07.
-Phases 1 (Docker), 2 (storage interface) and 3 (AWS infrastructure) built
-2026-12-07. The replica answers at <https://d3uh7rt73ve11j.cloudfront.net>
-with an empty table: phases 4 (replication) and 5 (deploy, hostname) are not
+Phases 1 (Docker), 2 (storage interface), 3 (AWS infrastructure) and 4
+(replication) built 2026-12-07. The replica answers at
+<https://d3uh7rt73ve11j.cloudfront.net> with the Pi's minute and hour
+buckets, a few minutes behind the Pi. Phase 5 (deploy, hostname) is not
 built yet. Update the status line and the phase table as phases land.
 
 ## Problem
@@ -22,9 +23,10 @@ a month of storage (see Decisions).
 ## Design
 
 **Pi side.** A replication job runs every 5 minutes (systemd timer; unit files
-live in the `utoker/homelab` repo). It pushes each completed minute bucket and
-hour bucket to DynamoDB. It keeps a local watermark and advances it only after
-AWS confirms the write, the same principle as the agent's `buffer.db` queue.
+live in the `utoker/homelab` repo). It pushes each completed minute bucket,
+and each hour bucket including the one in progress, to DynamoDB. It keeps a
+local watermark and advances it only after AWS confirms the write, the same
+principle as the agent's `buffer.db` queue.
 Each write is conditional, so a replay can never replace a stored bucket with
 one built from fewer readings. That is the cloud version of the rule in
 `server/app/rollup.py::_upsert`.
@@ -151,7 +153,7 @@ per the working agreement in `CLAUDE.md`.
 | 1. Docker | Multi-stage Dockerfile, compose file with sample data, image build and smoke test in CI | `docker compose up` serves airmon locally with charts | Done 2026-12-07 |
 | 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Done 2026-12-07 |
 | 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Done 2026-12-07 |
-| 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Not started |
+| 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Done 2026-12-07 |
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Not started |
 
 Optional later: a Cloudflare Worker that fails over at the main URL.
@@ -365,15 +367,14 @@ dashboard there shows "no data".
   notifies an SNS topic. The email address is subscribed to the topic with
   one CLI command (`infra/README.md`), not in Terraform, because the address
   must not be in this repo. The operator's address was subscribed on
-  2026-12-07; it gets mail once the link in AWS's confirmation email is
-  clicked.
+  2026-12-07 and confirmed the same day, so it gets the alarm's mail.
 - **The deploy role.** `airmon-deploy`, assumed by GitHub Actions through
   OIDC from this repo's `main` branch only. It may push the image, update
   the function and clear the cached page. The repo was created on
   2026-07-14, one day before GitHub's cutoff, so its tokens use the older
   subject format; the role also accepts the newer one with fixed IDs.
 - **The replicator's user.** `airmon-replicator`: `PutItem` and `UpdateItem`
-  on the table, nothing else, no key yet.
+  on the table, nothing else. Its key was made in Phase 4.
 
 Checked and not used:
 
@@ -494,6 +495,153 @@ Notes for Phase 5:
   (7.7 s) is not a viewer's.
 - The hostname needs a certificate and an alias on the distribution
   (`viewer_certificate` and `aliases` in `infra/cloudfront.tf`).
+
+## Phase 4 detail
+
+As built (2026-12-07), and running on the Pi since the same day.
+
+- **The replicator.** `server/app/replicate.py`, run as
+  `python -m app.replicate` from the server's directory with the server's
+  venv. It arrives with the normal deploy, which copies `server/` and
+  installs nothing. It reads buckets through `SqliteStore.read`, the code
+  behind the Pi's own API, so a bucket in the cloud is the bucket the Pi
+  serves, whether it is stored or still aggregated from raw rows. It never
+  writes to `server.db`.
+- **What a pass pushes.** The buckets that gained a reading since the last
+  pass that succeeded. It finds them by `received_at`, the time the server
+  stored a raw row, not by the time the reading was taken.
+  - Why: the agent replays buffered readings after any outage, and every
+    deploy restarts the server for a few seconds. Those readings land in
+    minutes that are already over. A watermark on bucket time would push
+    such a minute short and never look at it again.
+  - Completed minutes are pushed. The minute in progress waits for the next
+    pass.
+  - Hours are pushed including the one in progress, so the 7-day view does
+    not trail by up to an hour. The conditional write lets that bucket grow.
+  - Finding the changed buckets is one scan of the raw table: 0.13 s on the
+    Pi for 248,000 rows.
+- **The watermark** is the newest `received_at` whose buckets AWS has
+  confirmed. It is kept in `/srv/data/airmon/replicator.db`
+  (`AIRMON_REPLICA_STATE`), a small SQLite file of the replicator's own.
+  - It moves only when every write of a pass succeeded. A failed pass is
+    repeated whole by the next one.
+  - It never moves backward.
+  - Each pass also looks again at the hour before the watermark and pushes
+    those buckets again (`OVERLAP`). That covers a reading stored while a
+    pass ran, and readings stored on a clock that restarted behind after a
+    power cut (the Pi has no clock battery). It costs about 60 writes per
+    pass that change nothing.
+- **The write.** One `PutItem` per bucket, with the condition
+  `attribute_not_exists(t) OR n <= :n`: a new bucket, or one that counts at
+  least as many readings as the stored one. Equal counts replace, as in
+  `rollup._upsert`. A refused condition is counted as "kept", not as an
+  error. `BatchWriteItem` would be fewer requests, but it cannot carry a
+  condition and the replicator's key is not allowed to call it.
+- **Expiry.** A minute item's `ttl` is its bucket start plus
+  `AIRMON_TIER_MINUTE_DAYS` (90 days). Hour items have none. A minute
+  already past its expiry is not written. The Pi prunes minutes once a day,
+  at an hour boundary, so at the 90-day edge the two can differ by up to a
+  day, plus however long DynamoDB takes to delete.
+- **Signing.** AWS Signature Version 4 with `hashlib` and `hmac`, sent with
+  `http.client` over one kept-open connection: no boto3 on the Pi. A test
+  checks the signature against botocore's for the same request.
+- **Errors.** A throttled write, a 5xx answer and a network error are tried
+  again up to 5 times with a doubling wait, about 15 seconds in all, and
+  each retry is logged. Any other error (a refused key, a clock too far
+  off) fails the pass at once.
+- **Pace.** At most 15 writes a second, for a pass and for the backfill
+  alike. The table is provisioned for 25.
+- **The backfill.** `python -m app.replicate --backfill` pushes every
+  bucket the Pi holds: hours first, then minutes, each from the newest
+  back, so the dashboard's views fill in the order people look at them.
+  - Progress is saved after each window (a day of minutes). An interrupted
+    run carries on from there; `--restart` forgets the progress.
+  - It can run while the timer runs, and in either order: whichever starts
+    first records where the passes begin.
+  - It is also the repair tool. After `app.repair` or a restore of
+    `server.db`, run it again.
+- **The units** (homelab repo, `systemd/airmon-replicator.service` and
+  `.timer`). A oneshot every 5 minutes, as the `umut` user. The key comes
+  from `/etc/homelab/aws-replicator.env` through `EnvironmentFile=`.
+- **Healthchecks.** The unit pings the `airmon-replicator` check from
+  `ExecStartPost`, which runs only when the pass exited 0. A pass that found
+  nothing new also exits 0 and pings: readings that stop arriving are the
+  `airmon` check's alarm, and one cause should not send two. If pushes fail,
+  the check alerts after 25 minutes (period 5, grace 20).
+- **The key.** Made with `aws iam create-access-key` and piped over SSH
+  into the root-only file on the Pi. It was never shown, logged or stored
+  anywhere else. The user has one active key, created 2026-12-07; rotate it
+  by 2027-12-07 (homelab `docs/recovery.md`, section 12, has the commands).
+  It is not in the Pi's nightly secrets backup, so the secret exists in one
+  place. After a rebuild of the Pi, make a new key.
+
+How far behind the replica is: a pass runs every 5 minutes and leaves out
+the minute in progress, and CloudFront caches an answer for a minute. So the
+newest minute on the cloud dashboard is at most about 7 minutes old.
+
+Measured on the Pi and on AWS (2026-12-07):
+
+- **The first pass**, on the real table with the real key: 60 minute
+  buckets and 2 hour buckets written in 5 seconds. The healthchecks.io check
+  went from "new" to "up" on that ping.
+- **A pass** takes about 5 seconds, 1.2 seconds of it CPU, for about 62
+  writes. The process uses about 48 MB while it runs.
+- **The backfill** ran from 12:14 to 14:32 EST, 2 hours 18 minutes, while
+  the timer kept running. It wrote 3,302 hour buckets in under 4 minutes,
+  then 120,097 minute buckets. It skipped 15 minutes at the 90-day edge as
+  already expired. No write was retried and none failed. It used 6.5
+  minutes of CPU.
+- **The same data.** After the backfill, the Pi's API and the replica's
+  were asked for the same ranges, 2,000 buckets at a time, and the answers
+  compared byte for byte.
+  - Hours, from the first one (2026-07-16 18:00 UTC) to the last completed
+    one: 3,303 buckets on each side, every answer identical.
+  - Minutes, from 2026-09-08 17:15 UTC to the last pass: 120,238 buckets
+    on each side, every answer identical.
+  - The only difference is the 15 skipped minutes (17:00 to 17:14 on
+    2026-09-08). The Pi serves them, and the minutes back to 08:00 that
+    day, until its next nightly prune.
+- **Throttling.** None. CloudWatch shows 125,403 write units for those
+  hours (the backfill's 123,399 plus the timer's passes), about 15 a second
+  and 16 in a minute that held a pass, with no throttled write. The
+  comparison's reads were not throttled either, and the function had no
+  errors.
+
+Tests (`server/tests/test_replicate.py`):
+
+- The signature against botocore's, for AWS's host and for a local one with
+  a port.
+- The writer against a local HTTP server playing DynamoDB: the request it
+  sends, a refused condition, throttling, a 5xx answer, a dropped
+  connection, a refused key, nothing listening.
+- A pass and a backfill on SQLite with a stand-in for the table: the first
+  pass, the hour in progress, late replays, a failed pass, a clock that
+  stepped back, expiry, an interrupted backfill.
+- The wire format on DynamoDB Local: the condition as DynamoDB applies it,
+  and a backfill plus a pass read back through the replica, byte for byte
+  what the Pi's API returns.
+- The replicator imports and refuses to run unconfigured with boto3
+  blocked.
+
+No new CI job. These run in the existing server jobs, and the two that need
+DynamoDB Local run in the pull-request-only job with the others.
+
+How the Pi got the code before the merge: the deploy only runs on a push to
+`main`, and this phase had to be verified first. `replicate.py` was copied
+by hand into the Pi's server directory, the place the deploy puts it. It is
+a new file that the server does not import. The merge's deploy overwrites it
+with the same file.
+
+Notes for Phase 5 and later:
+
+- The replica has no raw tier, so its one-hour view is per-minute points
+  that end up to 7 minutes ago. The dashboard has no notice that says it is
+  looking at the replica.
+- After a deploy that changes `replicate.py`, nothing needs restarting: the
+  timer starts a new process every 5 minutes.
+- If the minute retention changes, change `AIRMON_TIER_MINUTE_DAYS` in both
+  units (`airmon-maintenance.service` and `airmon-replicator.service`).
+  Items already written keep the `ttl` they have.
 
 ## Rules for every phase
 
