@@ -137,6 +137,7 @@ server/
   app/main.py                      FastAPI: readings in and out, purifier target
   app/schema.py                    Pydantic request and response models
   app/db.py                        SQLite connection, schema, batch insert
+  app/store.py                     read interface behind GET /api/readings, SQLite store
   app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum

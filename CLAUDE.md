@@ -381,7 +381,7 @@ airmon/
     requirements.txt  # pyserial, smbus2
     tests/            # pytest, no hardware; requirements-dev.txt
   server/
-    app/{main.py, schema.py, db.py, tx.py, rollup.py, maintenance.py, repair.py, purifier.py}
+    app/{main.py, schema.py, db.py, tx.py, store.py, rollup.py, maintenance.py, repair.py, purifier.py}
     app/simulate.py   # made-up readings for local runs; never point it at the real server
     tests/            # pytest; requirements-dev.txt
     requirements.txt  # fastapi, uvicorn
