@@ -85,13 +85,14 @@ def add_samples(conn):
 def dynamodb_endpoint():
     """Where DynamoDB Local listens, from AIRMON_TEST_DYNAMODB_ENDPOINT.
 
-    Without it, the tests that need DynamoDB are skipped. Not in CI, though:
-    a skip there would let a broken store through.
+    Without it, the tests that need DynamoDB are skipped. The CI job that
+    exists to run them sets AIRMON_TEST_DYNAMODB_REQUIRED as well, so there
+    a missing endpoint fails them: a skip would let a broken store through.
     """
     endpoint = os.environ.get("AIRMON_TEST_DYNAMODB_ENDPOINT")
     if not endpoint:
-        if os.environ.get("CI"):
-            pytest.fail("AIRMON_TEST_DYNAMODB_ENDPOINT is not set in CI")
+        if os.environ.get("AIRMON_TEST_DYNAMODB_REQUIRED"):
+            pytest.fail("AIRMON_TEST_DYNAMODB_REQUIRED is set but AIRMON_TEST_DYNAMODB_ENDPOINT is not")
         pytest.skip("needs DynamoDB Local: set AIRMON_TEST_DYNAMODB_ENDPOINT (see README.md)")
     # Only ever a local emulator, never AWS.
     assert urlsplit(endpoint).hostname in ("localhost", "127.0.0.1"), endpoint

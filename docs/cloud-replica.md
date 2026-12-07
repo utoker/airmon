@@ -243,9 +243,11 @@ As built (2026-12-07):
   `server/tests/test_replica.py` checks that both stores return the same JSON,
   byte for byte, for the same whole-bucket range, and covers what only the
   replica does. The tests use a local endpoint and made-up credentials, never
-  AWS. CI runs DynamoDB Local 3.3.2 as a service container in the server job
-  and fails, not skips, if it is missing. Deploy calls that job too, so a
-  deploy to the Pi now also waits for that container to start.
+  AWS. CI runs them in their own job, with DynamoDB Local 3.3.2 as a service
+  container, and there a missing DynamoDB fails the tests instead of skipping
+  them. Like the Docker job, it runs on pull requests only, so the deploy to
+  the Pi does not wait on a container. The server job that Deploy calls skips
+  the DynamoDB half.
 - **A fix on the SQLite side.** `until` was only applied to buckets aggregated
   on the fly. A range that ended before the oldest raw row returned every
   stored bucket up to that row (8 hours for a 2-hour request, with no cap),
