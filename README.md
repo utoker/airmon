@@ -138,7 +138,7 @@ server/
   app/schema.py                    Pydantic request and response models
   app/db.py                        SQLite connection, schema, batch insert
   app/store.py                     read interface behind GET /api/readings, SQLite store
-  app/dynamo.py                    DynamoDB store for the same interface (planned cloud replica)
+  app/dynamo.py                    DynamoDB store for the same interface (cloud replica, in progress)
   app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum
@@ -150,6 +150,7 @@ web/
   src/{App,api}.tsx                React 19 + Recharts SPA
 purifier/                          ESPHome firmware for the purifiers' ESP32s
 docs/                              README images, cloud replica plan
+infra/                             Terraform for the cloud replica's AWS side (in progress)
 .github/workflows/                 CI (tests, type check, image smoke test) and deploy to the Pi
 Dockerfile                         server + built dashboard in one image
 compose.yaml                       local run: that image plus the simulator
@@ -177,7 +178,10 @@ only fills the gap. The database lives in a named volume, and
 The image builds for amd64 and arm64, runs as a non-root user, and reads the
 same environment variables as the server on the Pi (it sets `AIRMON_DB_PATH`
 and `AIRMON_STATIC_DIR` itself). The Pi doesn't use it: its server still runs
-under systemd. For dashboard work, `npm run dev` in `web/` proxies `/api` to
+under systemd. It also carries boto3 and the
+[Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter), which
+let the same image run on AWS Lambda for the cloud replica; a local run uses
+neither. For dashboard work, `npm run dev` in `web/` proxies `/api` to
 port 8000, so it runs against this stack with hot reload.
 
 ## Running locally
@@ -203,7 +207,8 @@ pytest
 
 `GET /api/readings` reads through a small store interface with two
 implementations: SQLite, which the Pi runs, and DynamoDB, for a read-only
-cloud copy of the dashboard that is planned but not deployed
+cloud copy of the dashboard that is being built: its AWS side exists
+([infra/](infra/)), with no data in it yet
 ([docs/cloud-replica.md](docs/cloud-replica.md)). The read tests run against
 both. The DynamoDB half needs DynamoDB Local, an emulator that runs on your
 machine and never contacts AWS; without it those tests are skipped:
@@ -229,9 +234,10 @@ npm run typecheck
 ```
 
 CI runs both pytest suites, the web type check and build, the server tests
-again with DynamoDB Local, and the Docker image build and smoke test on every
-pull request. The deploy to the Pi waits for the two pytest suites and the
-web build only; neither job that needs a container runs then.
+again with DynamoDB Local, the Docker image build and smoke test, and a
+Terraform format and validate check on every pull request. The deploy to the
+Pi waits for the two pytest suites and the web build only; the other three
+jobs run on pull requests alone.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):

@@ -5,6 +5,7 @@
 *
 !server/app/
 !server/requirements.txt
+!server/requirements-cloud.txt
 !web/
 
 # Local leftovers inside the allowed paths.

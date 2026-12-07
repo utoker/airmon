@@ -96,6 +96,35 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  infra:
+    name: Terraform format and validate
+    # Pull requests only: the deploy to the Pi has nothing to wait for here.
+    # Nothing in this job contacts AWS. -backend=false skips the state
+    # bucket, and validate only checks the files against the provider's schema.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+      # This repo only allows GitHub's own actions, so no setup-terraform:
+      # download the release and check it against HashiCorp's published
+      # SHA-256 for this exact file.
+      - name: Install Terraform
+        env:
+          TERRAFORM_VERSION: 1.17.3
+          TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum -c -
+          sudo unzip -q -o terraform.zip terraform -d /usr/local/bin
+          terraform version
+      - run: terraform fmt -check -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
   docker:
     name: Docker image build and smoke test
     # Pull requests only. When Deploy calls this workflow (a push to main or a
@@ -140,6 +169,13 @@ jobs:
 
           # The server runs as the image's non-root user.
           test "$(docker compose exec -T server id -u)" = 10001
+
+          # What the cloud replica needs from the same image: boto3, the
+          # Lambda Web Adapter, and files any user can read (Lambda runs the
+          # image as a user of its own).
+          docker compose exec -T server python -c "import boto3"
+          docker compose exec -T server test -x /opt/extensions/lambda-adapter
+          test -z "$(docker compose exec -T server find /app /opt/extensions ! -perm -o=r)"
       - name: Container logs
         if: failure()
         run: docker compose logs --no-color

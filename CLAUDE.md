@@ -388,7 +388,8 @@ airmon/
     requirements.txt  # fastapi, uvicorn
     requirements-cloud.txt  # adds boto3, for the cloud replica only; the Pi's deploy installs nothing
   web/                # Vite + React + Recharts SPA
-  Dockerfile          # server + built SPA in one image, for local runs and CI (docs/cloud-replica.md)
+  infra/              # Terraform for the cloud replica's AWS side; what is applied is in docs/cloud-replica.md
+  Dockerfile          # server + built SPA in one image: local runs, CI, and the cloud replica on Lambda (docs/cloud-replica.md)
   compose.yaml        # local stack: that image plus app/simulate.py
 ```
 
