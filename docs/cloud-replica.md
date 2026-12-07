@@ -418,6 +418,13 @@ Notes for Phase 4:
 Notes for Phase 5:
 
 - `terraform output deploy_role_arn` is the secret to store.
+- This repo's Actions settings allow only GitHub's own actions, so
+  `aws-actions/configure-aws-credentials` will not start (a workflow that
+  uses a blocked action fails at startup, with no log). Either allow that
+  one action in the repo settings, or have the workflow ask GitHub for its
+  OIDC token and call `aws sts assume-role-with-web-identity` itself; the
+  AWS CLI is already on the runners. The Terraform check in CI installs
+  Terraform by hand for the same reason.
 - A deploy is: push the image, `aws lambda update-function-code`, then
   invalidate `/*`. Without the invalidation, a cached page can point at
   script files the new image no longer has, for up to a minute.

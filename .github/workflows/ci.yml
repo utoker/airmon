@@ -108,10 +108,19 @@ jobs:
         working-directory: infra
     steps:
       - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: "~1.17.0" # the latest 1.17
-          terraform_wrapper: false
+      # This repo only allows GitHub's own actions, so no setup-terraform:
+      # download the release and check it against HashiCorp's published
+      # SHA-256 for this exact file.
+      - name: Install Terraform
+        env:
+          TERRAFORM_VERSION: 1.17.3
+          TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "${TERRAFORM_SHA256}  terraform.zip" | sha256sum -c -
+          sudo unzip -q -o terraform.zip terraform -d /usr/local/bin
+          terraform version
       - run: terraform fmt -check -diff
       - run: terraform init -backend=false -input=false
       - run: terraform validate
