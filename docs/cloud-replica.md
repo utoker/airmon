@@ -1,8 +1,8 @@
 # Cloud replica plan
 
 Status: approved 2026-12-04. All prerequisites and decisions done 2026-12-07.
-Phase 1 (Docker) built 2026-12-07; phases 2 to 5 are not built yet. Update the
-status line and the phase table as phases land.
+Phases 1 (Docker) and 2 (storage interface) built 2026-12-07; phases 3 to 5
+are not built yet. Update the status line and the phase table as phases land.
 
 ## Problem
 
@@ -144,16 +144,17 @@ per the working agreement in `CLAUDE.md`.
 | Phase | What gets built | Done when | Status |
 |---|---|---|---|
 | 1. Docker | Multi-stage Dockerfile, compose file with sample data, image build and smoke test in CI | `docker compose up` serves airmon locally with charts | Done 2026-12-07 |
-| 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Not started |
+| 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Done 2026-12-07 |
 | 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Not started |
 | 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Not started |
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Not started |
 
 Optional later: a Cloudflare Worker that fails over at the main URL.
 
-Open measurement for Phase 2: the DynamoDB read cost of a 24-hour minute query
-(about 1,440 items) was estimated from item sizes, not measured. Measure it and
-adjust the cache time or the key design if it does not fit 25 read units.
+Open question for Phase 3, from the Phase 2 measurement: a 24-hour minute query
+(1,440 items) costs about 48 read units, and the dashboard's requests never
+share a URL, so the 5-minute CloudFront cache in the design would not hit. See
+"Read cost" under Phase 2 detail.
 
 ## Phase 1 detail
 
@@ -201,6 +202,101 @@ As built (2026-12-07):
   runs as uid 10001. It runs on pull requests only: when Deploy calls CI on a
   push to `main`, the event is `push`, so the job is skipped and the Pi
   deploy doesn't wait on it.
+
+## Phase 2 detail
+
+As built (2026-12-07):
+
+- **Read interface.** `server/app/store.py` defines `ReadingStore`: the tiers
+  a store has, and one method that returns a tier's points for a time range.
+  `GET /api/readings` keeps request validation, tier selection and the
+  2000-point budget, and asks the store for the points. `SqliteStore` is the
+  Pi's existing code, moved. Replayed against `main` on the same database, 25
+  requests returned byte-identical responses.
+- **DynamoDB store.** `server/app/dynamo.py`. One table, one item per bucket:
+  partition key `tier` (string, `1m` or `1h`), sort key `t` (number, the
+  bucket's start in epoch seconds), `n`, one list `[avg, min, max]` per sensor
+  (`pm1`, `pm25`, `pm4`, `pm10`, `co2`, `temp`, `rh`), and `warm` for CO2
+  warm-up readings. A sensor with no value in a bucket has no attribute. A
+  range is one eventually consistent Query on a tier. Numbers are written so
+  they read back as the exact float SQLite holds. The Terraform table must use
+  the same two keys (`KEY_SCHEMA` in `dynamo.py`). The reader ignores
+  attributes it doesn't know, so Phase 3 can add an expiry attribute (`ttl`)
+  with no code change, and the replicator's conditional write can compare `n`.
+- **Replica mode.** `AIRMON_STORE=dynamodb` with `AIRMON_DYNAMODB_TABLE` makes
+  the server a read-only replica: `/api/health`, `GET /api/readings` and the
+  dashboard. The ingest and purifier routes are not registered, and SQLite is
+  never opened. `AIRMON_DYNAMODB_ENDPOINT` points it at DynamoDB Local. The
+  default, `sqlite`, is the Pi's server.
+- **No raw tier in the cloud.** The replica holds minute and hour buckets
+  only, so the dashboard's one-hour view comes back as 60 per-minute points,
+  and `resolution=5s` is a 400. A range gets the buckets that start inside it.
+- **boto3 stays off the Pi.** The Pi's deploy copies code and installs
+  nothing, so the SQLite server must never import boto3. Only the replica
+  imports it, when it builds its client. It is listed in
+  `server/requirements-cloud.txt`, and a test runs the SQLite server with
+  boto3 blocked. The Docker image does not install it yet: Phase 3 has to add
+  `requirements-cloud.txt` to the image and to the `.dockerignore` allowlist.
+- **Tests.** The read tests in `server/tests/test_readings_api.py` run twice,
+  on SQLite and on DynamoDB Local. For the DynamoDB run a fixture copies
+  SQLite's buckets into the table, standing in for the replicator.
+  `server/tests/test_replica.py` checks that both stores return the same JSON,
+  byte for byte, for the same whole-bucket range, and covers what only the
+  replica does. The tests use a local endpoint and made-up credentials, never
+  AWS. CI runs DynamoDB Local 3.3.2 as a service container in the server job
+  and fails, not skips, if it is missing. Deploy calls that job too, so a
+  deploy to the Pi now also waits for that container to start.
+- **A fix on the SQLite side.** `until` was only applied to buckets aggregated
+  on the fly. A range that ended before the oldest raw row returned every
+  stored bucket up to that row (8 hours for a 2-hour request, with no cap),
+  and with no raw rows left the stored tiers were not read at all. The
+  dashboard always asks up to now, so it never showed. The replica answers
+  such a request correctly, so the two would have disagreed. Fixed in its own
+  commit.
+- **Read cost (the open measurement).** Measured on DynamoDB Local with the
+  store's own query, on buckets whose values have the digits real readings
+  have: the agent doesn't round, so most floats carry 16 or 17 significant
+  digits. An item is about 264 bytes with an expiry attribute.
+
+  | Request | Items | Read units |
+  |---|---|---|
+  | 24 hours at 1m | 1,440 | 48 |
+  | 6 hours at 1m | 360 | 12 |
+  | 1 hour at 1m | 60 | 2 |
+  | 7 days at 1h | 168 | 5.5 |
+  | Largest 1m request | 2,000 | 66.5 |
+
+  These are eventually consistent reads, which is what the store uses;
+  consistent reads cost double. Each request is one page. AWS's published size
+  formula gives 46.5 for the 24-hour query, 3% under DynamoDB Local's count.
+  Neither is AWS's own meter, so read `ConsumedCapacity` on the real table in
+  Phase 3.
+
+  A 24-hour query does not fit in one second's 25 units. It costs about two
+  seconds' worth, and relies on DynamoDB letting a table spend up to 5 minutes
+  of unused capacity in a burst, which AWS describes as best effort. The
+  table can sustain one such query every 2 seconds. With the table
+  provisioned at the 25 free units, going over means throttled requests, not
+  charges. Writing the SQLite row as it is, one attribute per column, would
+  have cost 80 units; short names and one list per sensor bring it to 48.
+
+  What decides whether this fits is how many requests reach DynamoDB. The
+  dashboard asks for `since = now - range` to the millisecond and polls every
+  5 seconds, so every request has a new URL and a CloudFront cache keyed on
+  the URL never hits. Uncached, one open dashboard on the 24-hour view uses
+  48 units every 5 seconds, about 10 a second. Two fit in 25 and a third does
+  not. Phase 3 has to make requests in the same time window share a cache
+  key, for example by rounding `since` and `until` before the cache lookup or
+  by having the dashboard send rounded times. With that, the 24-hour view
+  costs 48 units per cache window however many people watch, and the key
+  design can stay as it is.
+- **Notes for Phase 4.** `dynamo.to_item` is the item format to write. The
+  replicator pushes completed buckets, so the replica's newest hour bucket can
+  trail the Pi by up to an hour on the 7-day view. Pushing the hour in
+  progress as well would close that gap, and a conditional write on `n`
+  already lets a bucket grow. DynamoDB deletes expired items some time after
+  they expire (typically within a few days, by its documentation), so the
+  replica can briefly serve minute buckets the Pi has already pruned.
 
 ## Rules for every phase
 
