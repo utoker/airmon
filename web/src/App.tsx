@@ -20,6 +20,12 @@ const RESOLUTION_LABEL: Record<Resolution, string> = {
 
 const REFRESH_MS = 5000
 
+// A request's `since` is rounded down to this boundary, so every request in
+// the same 5 minutes has the same URL. The cloud replica caches by URL
+// (docs/cloud-replica.md), and with `since` to the millisecond no two
+// requests would ever share one. The Pi answers each request live as before.
+const SINCE_STEP_MS = 5 * 60_000
+
 // One fetch's result, kept together with the window it asked for so the
 // chart domain and the data never come from different refreshes.
 type Snapshot = {
@@ -52,13 +58,15 @@ export function App() {
       try {
         const until = Date.now()
         const since = until - rangeHours * 3600_000
-        const r = await fetchReadings(new Date(since).toISOString())
+        const asked = Math.floor(since / SINCE_STEP_MS) * SINCE_STEP_MS
+        const r = await fetchReadings(new Date(asked).toISOString())
         if (!cancelled) {
           setSnap({
             since, until,
             resolution: r.resolution,
             bucketSeconds: r.bucket_seconds,
-            readings: r.readings,
+            // The rounding asked for up to 5 minutes more than the window.
+            readings: r.readings.filter(p => Date.parse(p.captured_at) >= since),
           })
           setError(null)
         }
