@@ -19,8 +19,13 @@ output "replicator_user" {
   value = aws_iam_user.replicator.name
 }
 
-# The two below contain the account ID. Fine in a terminal; keep them out of
-# files and logs in this public repo.
+# The three below contain the account ID. Fine in a terminal; keep them out
+# of files and logs in this public repo.
+output "alarm_topic_arn" {
+  description = "Subscribe an email address to this to get the alarm (README.md)"
+  value       = aws_sns_topic.alarms.arn
+}
+
 output "ecr_repository_url" {
   value = aws_ecr_repository.app.repository_url
 }

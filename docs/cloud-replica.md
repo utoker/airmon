@@ -1,10 +1,10 @@
 # Cloud replica plan
 
 Status: approved 2026-12-04. All prerequisites and decisions done 2026-12-07.
-Phases 1 (Docker) and 2 (storage interface) built 2026-12-07. Phase 3 (AWS
-infrastructure) is written and tested locally, and not applied: nothing
-exists in AWS yet. Phases 4 and 5 are not built. Update the status line and
-the phase table as phases land.
+Phases 1 (Docker), 2 (storage interface) and 3 (AWS infrastructure) built
+2026-12-07. The replica answers at <https://d3uh7rt73ve11j.cloudfront.net>
+with an empty table: phases 4 (replication) and 5 (deploy, hostname) are not
+built yet. Update the status line and the phase table as phases land.
 
 ## Problem
 
@@ -150,7 +150,7 @@ per the working agreement in `CLAUDE.md`.
 |---|---|---|---|
 | 1. Docker | Multi-stage Dockerfile, compose file with sample data, image build and smoke test in CI | `docker compose up` serves airmon locally with charts | Done 2026-12-07 |
 | 2. Storage interface | Read interface, DynamoDB backend, the same API tests run against both backends (DynamoDB Local in CI) | Both backends pass the same tests | Done 2026-12-07 |
-| 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Written and tested locally 2026-12-07; not applied |
+| 3. AWS infrastructure | Terraform: DynamoDB table (TTL on minute items to mirror the 90-day retention), ECR repository with a lifecycle rule, Lambda from the container image, CloudFront, scoped IAM (a deploy role assumed from GitHub Actions through OIDC, a write-only identity for the Pi's replicator), a Lambda error alarm | The cloud URL answers `/api/health` | Done 2026-12-07 |
 | 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Not started |
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Not started |
 
@@ -276,7 +276,7 @@ As built (2026-12-07):
   consistent reads cost double. Each request is one page. AWS's published size
   formula gives 46.5 for the 24-hour query, 3% under DynamoDB Local's count.
   Neither is AWS's own meter, so read `ConsumedCapacity` on the real table in
-  Phase 3.
+  Phase 3. (Done: 48.5 for the 24-hour query. Phase 3 detail has all four.)
 
   A 24-hour query does not fit in one second's 25 units. It costs about two
   seconds' worth, and relies on DynamoDB letting a table spend up to 5 minutes
@@ -306,15 +306,15 @@ As built (2026-12-07):
 
 ## Phase 3 detail
 
-Written and tested locally 2026-12-07. **Not applied:** `terraform apply` has
-not run, so nothing below exists in AWS yet, and the numbers that need the
-real services (read units on the real table, cold start, image size in ECR,
-the URL) are still to be measured.
+As built (2026-12-07). Applied the same day: 22 resources, and
+<https://d3uh7rt73ve11j.cloudfront.net/api/health> answers
+`{"status":"ok"}`. The table is empty until Phase 4 fills it, so the
+dashboard there shows "no data".
 
 - **Layout.** `infra/` holds the Terraform, one file per piece, and
   `infra/README.md` has the commands, including the three-step first build
   (Lambda can't create a function before its image is in the repository).
-  A plan against the empty account shows 22 resources to create.
+  After the apply, `terraform plan` reports no changes.
 - **The cache gap.** Closed in the dashboard. It rounds the `since` it asks
   for down to a 5-minute boundary, then drops the points before the window it
   wanted, so the Pi shows exactly what it did before. Every poll in the same
@@ -337,9 +337,10 @@ the URL) are still to be measured.
   copies in the Lambda Web Adapter 1.1.0, which turns Lambda's requests into
   plain HTTP for uvicorn. The function's environment sets
   `AIRMON_STORE=dynamodb`. Local runs and CI use the same image and neither
-  addition. The image is 310 MB unpacked.
+  addition. The image is 310 MB unpacked and 80 MB in ECR, which is under
+  a cent a month of storage.
 - **The function.** x86_64 (what GitHub's runners build without emulation),
-  512 MB, 15-second timeout, at most 5 copies at once
+  1024 MB (measured below), 15-second timeout, at most 5 copies at once
   (`lambda_reserved_concurrency`). Its function URL only accepts requests
   signed by this project's CloudFront distribution (origin access control,
   `AWS_IAM`), so the URL itself answers 403. Lambda now wants two
@@ -361,8 +362,11 @@ the URL) are still to be measured.
   files by content hash), everything else (the page) for a minute.
 - **The alarm.** `airmon-replica-lambda-errors`: one or more failed or
   refused requests in 5 minutes (Lambda's `Errors` plus `Throttles`). It
-  notifies an SNS topic. Email is off until an address is passed in
-  (`alarm_email`), because the address must not be in this repo.
+  notifies an SNS topic. The email address is subscribed to the topic with
+  one CLI command (`infra/README.md`), not in Terraform, because the address
+  must not be in this repo. The operator's address was subscribed on
+  2026-12-07; it gets mail once the link in AWS's confirmation email is
+  clicked.
 - **The deploy role.** `airmon-deploy`, assumed by GitHub Actions through
   OIDC from this repo's `main` branch only. It may push the image, update
   the function and clear the cached page. The repo was created on
@@ -391,7 +395,59 @@ GB-seconds a month). The concurrency cap bounds the Lambda side, DynamoDB
 throttles and never charges, and the account's zero-spend budget emails at
 0.01 USD.
 
-Tested locally, with nothing in AWS:
+Measured on AWS (2026-12-07), with 1,440 made-up minute buckets and 168 hour
+buckets written to the real table and deleted afterwards (the table was
+checked empty):
+
+- **Read units, on AWS's own meter.** The Phase 2 numbers hold.
+
+  | Request | Items | Read units |
+  |---|---|---|
+  | 24 hours at 1m | 1,440 | 48.5 |
+  | 6 hours at 1m | 360 | 12.5 |
+  | 1 hour at 1m | 60 | 2.5 |
+  | 7 days at 1h | 168 | 5.5 |
+
+- **Memory.** The server uses about 150 MB. Lambda gives CPU in proportion
+  to memory and bills memory times time, and the 24-hour read is all CPU
+  (parsing 1,440 items, writing 0.9 MB of JSON), so every size costs the
+  same per request and a bigger one is just faster:
+
+  | Memory | 24-hour read, uncached |
+  |---|---|
+  | 256 MB | 2.9 s |
+  | 512 MB | 1.4 s |
+  | 1024 MB | 0.7 s |
+  | 1769 MB | 0.45 s |
+
+  1024 MB it is. At about 0.7 GB-seconds a read, the free 400,000 a month
+  cover over 500,000 uncached 24-hour reads.
+- **Cold start.** 1.1 to 1.5 seconds at any memory size. The very first
+  start, on the newly pushed image, took 7.7 seconds, close to Lambda's
+  10-second limit for starting up: Lambda fetches a new image piece by
+  piece as it is first read.
+- **What a viewer waits.** From the cache: 0.15 to 0.25 s. An uncached
+  24-hour view: about 0.9 s, or 2.5 s on a cold start. The 0.9 MB answer
+  travels as 277 KB (CloudFront compresses it).
+- **In a browser, on the cloud URL.** All four views drew their charts from
+  the test buckets (45, 345, 1,425 and 167 points; the buckets had ended 15
+  minutes earlier). Each view polled one URL. The median poll took 143 ms.
+- **Locked down as intended.** The function URL opened directly answers 403.
+  POST through CloudFront answers 403. HTTP redirects to HTTPS.
+  `resolution=5s` answers 400. IAM's policy simulator allows the
+  replicator's user `PutItem` and `UpdateItem` on the table and denies
+  `Query`, `GetItem`, `DeleteItem`, `Scan` and `DeleteTable`; it has no
+  access key.
+- **The alarm** stayed in the OK state through all of the above: no errors
+  and no throttles.
+- **ECR's scan of the image** reports 13 high-severity findings, all in the
+  base image's Debian packages (9 in OpenSSL, 4 in util-linux). The free
+  scan only looks at operating system packages, not Python ones.
+  `python:3.13-slim-trixie` was at its newest published build, so there was
+  nothing newer to rebuild on. They clear when Debian's fixes reach the
+  official image and the image is rebuilt.
+
+Tested locally, before anything was applied:
 
 - The image under AWS's Lambda Runtime Interface Emulator 1.38, the way
   Lambda runs it: read-only file system, a user the image doesn't know, the
@@ -430,6 +486,12 @@ Notes for Phase 5:
   script files the new image no longer has, for up to a minute.
 - Terraform ignores the function's image after creating it, so a deploy and
   an `apply` don't fight.
+- Build with `docker buildx build --pull`, so each deploy picks up the base
+  image's security fixes, and with `--provenance=false --sbom=false`, or
+  Lambda refuses the image.
+- After `update-function-code`, request `/api/health` once through the
+  function before the invalidation, so the slow first start of a new image
+  (7.7 s) is not a viewer's.
 - The hostname needs a certificate and an alias on the distribution
   (`viewer_certificate` and `aliases` in `infra/cloudfront.tf`).
 

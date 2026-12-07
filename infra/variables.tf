@@ -12,9 +12,14 @@ variable "image_tag" {
 }
 
 variable "lambda_memory_mb" {
-  description = "Memory for the function. Lambda gives CPU in proportion to it."
+  description = <<-EOT
+    Memory for the function. The server uses about 150 MB; the rest buys CPU,
+    which Lambda gives in proportion to memory. Measured on the 24-hour view's
+    read: 2.9 s at 256, 1.4 s at 512, 0.7 s at 1024, 0.45 s at 1769. Lambda
+    bills memory times time, so each of those costs the same.
+  EOT
   type        = number
-  default     = 512
+  default     = 1024
 }
 
 variable "lambda_reserved_concurrency" {
@@ -35,14 +40,4 @@ variable "api_cache_seconds" {
   EOT
   type        = number
   default     = 60
-}
-
-variable "alarm_email" {
-  description = <<-EOT
-    Where the alarm sends email. Empty means the alarm only shows in the
-    console. Pass it on the command line or as TF_VAR_alarm_email; AWS then
-    sends a confirmation link that has to be clicked once.
-  EOT
-  type        = string
-  default     = ""
 }

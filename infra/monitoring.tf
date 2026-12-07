@@ -1,17 +1,11 @@
 # One alarm: the replica's server failed a request or turned one away.
 
+# The alarm notifies this topic. Who gets the email is not in Terraform: the
+# address must stay out of this public repo, and as a variable it would be
+# dropped by any apply that forgot to pass it. README.md has the one command
+# that subscribes an address.
 resource "aws_sns_topic" "alarms" {
   name = "airmon-replica-alarms"
-}
-
-# Email is optional (see var.alarm_email). AWS sends a confirmation link to
-# the address and delivers nothing until it is clicked.
-resource "aws_sns_topic_subscription" "alarm_email" {
-  count = var.alarm_email == "" ? 0 : 1
-
-  topic_arn = aws_sns_topic.alarms.arn
-  protocol  = "email"
-  endpoint  = var.alarm_email
 }
 
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {

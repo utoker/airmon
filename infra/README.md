@@ -30,9 +30,9 @@ terraform apply     # shows the same plan, then asks before changing anything
 ```
 
 `terraform output` prints the replica's URL and the names of what was built.
-Two outputs contain the AWS account ID (`ecr_repository_url`,
-`deploy_role_arn`). This repo is public: keep them out of files, commit
-messages and CI logs.
+Three outputs contain the AWS account ID (`ecr_repository_url`,
+`deploy_role_arn`, `alarm_topic_arn`). This repo is public: keep them out of
+files, commit messages and CI logs.
 
 ## Building it from nothing
 
@@ -88,9 +88,13 @@ Terraform creates the function but ignores its image afterwards, so an
 - The replicator's access key. Phase 4 makes it with the CLI: Terraform would
   store the secret in its state.
 - The account's zero-spend budget.
-- The alarm's email address, unless you pass it:
-  `terraform apply -var alarm_email=you@example.com`, then click the link AWS
-  sends. Without it the alarm still shows in the CloudWatch console.
+- Who the alarm emails. The address stays out of this repo, so it is one
+  command, run once, and then a click on the link AWS sends:
+
+  ```bash
+  aws sns subscribe --protocol email --notification-endpoint you@example.com \
+    --topic-arn "$(terraform output -raw alarm_topic_arn)"
+  ```
 
 ## Taking it down
 
