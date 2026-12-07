@@ -46,8 +46,8 @@ jobs:
           test -s "$RUNNER_TEMP/sign-in.sh"
           # A scratch file stands in for GITHUB_ENV, so nothing the step
           # writes could reach a later step.
-          GITHUB_ENV="$RUNNER_TEMP/env" bash "$RUNNER_TEMP/sign-in.sh" 2> "$RUNNER_TEMP/stderr"
-          status=$?
+          status=0
+          GITHUB_ENV="$RUNNER_TEMP/env" bash "$RUNNER_TEMP/sign-in.sh" 2> "$RUNNER_TEMP/stderr" || status=$?
           cat "$RUNNER_TEMP/stderr"
           if [ "$status" -eq 0 ]; then
             echo "::error::AWS gave the deploy role to a pull request"
