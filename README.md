@@ -6,7 +6,9 @@ FastAPI service on the same Pi, which stores them in SQLite and serves a
 React + Recharts dashboard.
 
 Live at [airmon.utoker.com](https://airmon.utoker.com) (Cloudflare-proxied,
-Caddy-terminated, running on the Pi itself).
+Caddy-terminated, running on the Pi itself). A read-only copy on AWS, at
+[cloud.airmon.utoker.com](https://cloud.airmon.utoker.com), keeps serving the
+history when the Pi or my home internet is down.
 
 ![The airmon dashboard over 24 hours: a PM spike and its decay, CO2 rising overnight, temperature and humidity](docs/dashboard.png)
 
@@ -58,6 +60,27 @@ months, tolerant of network outages, and cheap to operate long-term.
 +----------------------------------------------------------------------------+
 ```
 
+The cloud replica, fed from the Pi's `server.db`:
+
+```
+  server.db on the Pi                                  Browser
+        |                                                 |
+        | replicator, every 5 min:                        | HTTPS
+        | the minute and hour buckets                     | cloud.airmon.utoker.com
+        | that changed                                    |
++-------|-------------------------------------------------|------------------+
+|       v                         AWS                     v                  |
+|  +-----------+          +------------------+      +-------------+          |
+|  | DynamoDB  |          | Lambda           |      | CloudFront  |          |
+|  | minute    |<--Query--| the same FastAPI |<-----| caches each |          |
+|  |  90 days  |          | image, read-only |      | answer 60 s |          |
+|  | hour      |          | GET /api/readings|      | GET and     |          |
+|  |  forever  |          | the dashboard    |      | HEAD only   |          |
+|  +-----------+          +------------------+      +-------------+          |
+|                                                                            |
++----------------------------------------------------------------------------+
+```
+
 The Pi's job is deliberately narrow: **read, timestamp, buffer, send**. It
 does no analysis and holds no storage-of-record. If the network drops, every
 reading lands in a local SQLite queue and is replayed on reconnect with a
@@ -68,6 +91,16 @@ target, and serves the built SPA too. Caddy in front terminates TLS, lets only
 GET and HEAD through on the public site (the agent writes to 127.0.0.1
 directly), and exposes just the purifier endpoint to the LAN on :8081.
 Home Assistant runs on the same Pi and talks to FastAPI over loopback.
+
+The cloud replica is the same server image with a second storage backend.
+Every 5 minutes the Pi pushes the minute and hour buckets that changed to a
+DynamoDB table, and a Lambda function answers `GET /api/readings` from that
+table behind CloudFront. The Pi stays the system of record and never reads
+from AWS; the replica takes no writes from the internet. It has no raw 5 s
+tier, so its newest point is up to about 7 minutes old. Nothing in it is
+always on, and it fits AWS's always-free allowances apart from about a cent
+a month of image storage. The plan, the measurements and the costs are in
+[docs/cloud-replica.md](docs/cloud-replica.md).
 
 ## Interesting engineering decisions
 
@@ -117,6 +150,17 @@ Home Assistant runs on the same Pi and talks to FastAPI over loopback.
   enforced, not just aimed for: an explicit `resolution` has to fit it too,
   and anything over it (say, three days of 5 s rows) is a 400.
 
+- **A second storage backend instead of a second app.** The cloud replica
+  runs the same Docker image as a local run, with `AIRMON_STORE=dynamodb`.
+  `GET /api/readings` sits on a small read interface
+  ([server/app/store.py](server/app/store.py)) with a SQLite and a DynamoDB
+  implementation, and the same API tests run against both, so the same
+  dashboard build works in both places. The replicator
+  ([server/app/replicate.py](server/app/replicate.py)) signs its own
+  DynamoDB requests with the standard library, so the Pi installs nothing
+  new. Its writes are conditional: a replay can't replace a stored bucket
+  with one built from fewer readings, the same rule the Pi's rollup follows.
+
 - **App code vs. ops split into two repos.** This repo is app code. The
   systemd units, Caddy config, DNS, DDNS, and R2 backup wiring live in a
   separate homelab repo. Every commit here can be reasoned about without
@@ -138,7 +182,7 @@ server/
   app/schema.py                    Pydantic request and response models
   app/db.py                        SQLite connection, schema, batch insert
   app/store.py                     read interface behind GET /api/readings, SQLite store
-  app/dynamo.py                    DynamoDB store for the same interface (cloud replica, in progress)
+  app/dynamo.py                    DynamoDB store for the same interface (the cloud replica)
   app/replicate.py                 pushes minute and hour buckets to the cloud replica's table
   app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
@@ -151,8 +195,8 @@ web/
   src/{App,api}.tsx                React 19 + Recharts SPA
 purifier/                          ESPHome firmware for the purifiers' ESP32s
 docs/                              README images, cloud replica plan
-infra/                             Terraform for the cloud replica's AWS side (in progress)
-.github/workflows/                 CI (tests, type check, image smoke test) and deploy to the Pi
+infra/                             Terraform for the cloud replica's AWS side
+.github/workflows/                 CI (tests, type check, image smoke test), deploy to the Pi and to AWS
 Dockerfile                         server + built dashboard in one image
 compose.yaml                       local run: that image plus the simulator
 CLAUDE.md                          project brief, phases, gotchas
@@ -207,14 +251,10 @@ pytest
 ```
 
 `GET /api/readings` reads through a small store interface with two
-implementations: SQLite, which the Pi runs, and DynamoDB, for a read-only
-cloud copy of the dashboard that is being built
-([docs/cloud-replica.md](docs/cloud-replica.md)). Its AWS side exists
-([infra/](infra/)), and every 5 minutes the Pi pushes the minute and hour
-buckets that changed to it
-([server/app/replicate.py](server/app/replicate.py)). It has no hostname of
-its own yet and is not deployed automatically. The read tests run against
-both stores, and the replicator's tests write through the real wire format.
+implementations: SQLite, which the Pi runs, and DynamoDB, which the cloud
+replica runs ([docs/cloud-replica.md](docs/cloud-replica.md); its AWS side
+is in [infra/](infra/)). The read tests run against both stores, and the
+replicator's tests write through the real wire format.
 The DynamoDB half needs DynamoDB Local, an emulator that runs on your
 machine and never contacts AWS; without it those tests are skipped:
 ```bash
@@ -240,9 +280,16 @@ npm run typecheck
 
 CI runs both pytest suites, the web type check and build, the server tests
 again with DynamoDB Local, the Docker image build and smoke test, and a
-Terraform format and validate check on every pull request. The deploy to the
-Pi waits for the two pytest suites and the web build only; the other three
-jobs run on pull requests alone.
+Terraform format and validate check on every pull request.
+
+A push to `main` deploys twice once the two pytest suites and the web build
+pass ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)); the
+other three CI jobs run on pull requests alone. One job deploys to the Pi on
+its self-hosted runner. The other builds the image on a GitHub-hosted
+runner, pushes it to AWS, points the Lambda function at it and clears
+CloudFront's cache. It signs in with a short-lived token from GitHub (OIDC),
+so the repo holds no AWS key. The two jobs don't depend on each other: the
+Pi's deploy never waits for the AWS one and never fails because of it.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):

@@ -87,6 +87,7 @@ locals {
 resource "aws_cloudfront_distribution" "replica" {
   comment         = "airmon cloud replica"
   enabled         = true
+  aliases         = [var.hostname]
   is_ipv6_enabled = true
   http_version    = "http2and3"
   price_class     = "PriceClass_100" # North America and Europe edges
@@ -141,9 +142,13 @@ resource "aws_cloudfront_distribution" "replica" {
     }
   }
 
-  # CloudFront's own name and certificate (dXXXX.cloudfront.net) for now.
-  # Phase 5 adds cloud.airmon.utoker.com and its certificate.
+  # The hostname's certificate (certificate.tf). The distribution's own
+  # dXXXX.cloudfront.net name keeps working next to it. sni-only is the free
+  # way to serve a certificate; the other one rents dedicated IP addresses.
+  # TLS 1.2 is the oldest version accepted.
   viewer_certificate {
-    cloudfront_default_certificate = true
+    acm_certificate_arn      = aws_acm_certificate_validation.cloud.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
   }
 }

@@ -1,6 +1,22 @@
 output "cloud_url" {
-  description = "The replica's public address until Phase 5 gives it a hostname"
-  value       = "https://${aws_cloudfront_distribution.replica.domain_name}"
+  description = "The replica's public address"
+  value       = "https://${var.hostname}"
+}
+
+output "cloudfront_domain" {
+  description = "What the hostname's DNS record points at (a CNAME, DNS-only)"
+  value       = aws_cloudfront_distribution.replica.domain_name
+}
+
+output "certificate_validation_records" {
+  description = "The DNS record that proves the domain to AWS (a CNAME, DNS-only). Keep it: renewals check it"
+  value = [
+    for o in aws_acm_certificate.cloud.domain_validation_options : {
+      name  = o.resource_record_name
+      type  = o.resource_record_type
+      value = o.resource_record_value
+    }
+  ]
 }
 
 output "distribution_id" {

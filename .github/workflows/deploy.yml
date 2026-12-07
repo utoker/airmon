@@ -1,13 +1,13 @@
 name: Deploy
 
+# A push to main deploys twice, side by side, once the tests pass: to the Pi
+# (the system of record) and to the cloud replica on AWS
+# (docs/cloud-replica.md). Neither deploy waits for the other, and a failed
+# AWS deploy never fails or delays the Pi's.
 on:
   push:
     branches: [main]
   workflow_dispatch: {}
-
-concurrency:
-  group: deploy-airmon
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -17,8 +17,169 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   deploy:
+    name: Deploy to the Pi
     needs: test
     runs-on: [self-hosted, airmon-pi]
+    # One Pi deploy at a time. Each deploy has its own group, on the job and
+    # not on the workflow, so a Pi deploy never queues behind an AWS deploy
+    # from an earlier push.
+    concurrency:
+      group: deploy-airmon
+      cancel-in-progress: false
     steps:
       - name: Run deploy script
         run: bash "${AIRMON_DEPLOY_SCRIPT:-$HOME/homelab/scripts/deploy-airmon.sh}"
+
+  deploy-aws:
+    name: Deploy to AWS
+    needs: test
+    # Pushes to main only. AWS gives the deploy role to a run on main and to
+    # nothing else (infra/iam.tf), so a manual run from another branch could
+    # only fail here.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-airmon-aws
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # lets this job ask GitHub for the token it shows AWS
+    env:
+      AWS_REGION: us-east-1
+      ECR_REPOSITORY: airmon
+      FUNCTION_NAME: airmon-replica
+      # `terraform output distribution_id` in infra/. Not a secret: it holds
+      # no account ID.
+      DISTRIBUTION_ID: E29VVBASU1AAAP
+      CLOUD_URL: https://cloud.airmon.utoker.com
+    steps:
+      - uses: actions/checkout@v7
+
+      # No stored AWS key. GitHub signs a short-lived token that says "this
+      # is a run on utoker/airmon's main branch", and AWS trades it for
+      # credentials of the deploy role that last an hour. Done by hand
+      # because this repo runs only GitHub's own actions, which rules out
+      # aws-actions/configure-aws-credentials.
+      #
+      # Workflow logs are public here. Nothing in this job may print the
+      # role's ARN, the account ID inside it, or the caller identity. The
+      # mask below is the backstop: GitHub replaces a masked value with ***
+      # wherever a later command prints it, as it does for the secret itself.
+      - name: Sign in to AWS
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "::error::The AWS_DEPLOY_ROLE_ARN secret is not set (infra/README.md)"
+            exit 1
+          fi
+          account_id=$(cut -d: -f5 <<<"$AWS_DEPLOY_ROLE_ARN")
+          echo "::add-mask::$account_id"
+
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])')
+          echo "::add-mask::$token"
+
+          # One line: key id, secret key, session token. If AWS refuses, the
+          # CLI's own error ends the step here.
+          credentials=$(aws sts assume-role-with-web-identity \
+            --role-arn "$AWS_DEPLOY_ROLE_ARN" \
+            --role-session-name "github-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --web-identity-token "$token" \
+            --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
+            --output text)
+          read -r key_id secret_key session_token <<<"$credentials"
+          echo "::add-mask::$key_id"
+          echo "::add-mask::$secret_key"
+          echo "::add-mask::$session_token"
+
+          # For the steps below. The AWS CLI reads the three AWS_ variables.
+          {
+            echo "AWS_ACCESS_KEY_ID=$key_id"
+            echo "AWS_SECRET_ACCESS_KEY=$secret_key"
+            echo "AWS_SESSION_TOKEN=$session_token"
+            echo "ECR_REGISTRY=$account_id.dkr.ecr.$AWS_REGION.amazonaws.com"
+          } >> "$GITHUB_ENV"
+          echo "Signed in to AWS as the deploy role."
+
+      # The same build as infra/README.md. --pull picks up the base image's
+      # security fixes on every deploy. Lambda refuses the image index that
+      # Docker pushes when provenance or an SBOM is attached, so both are off.
+      - name: Build and push the image
+        run: |
+          set -euo pipefail
+          image="$ECR_REGISTRY/$ECR_REPOSITORY"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker buildx build --pull --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --tag "$image:${GITHUB_SHA::7}" --tag "$image:latest" \
+            --push .
+          docker logout "$ECR_REGISTRY"
+
+      # Lambda's answer holds the function's ARN, so it is not printed. The
+      # wait ends when the function runs the new image, and fails the job if
+      # Lambda could not start using it.
+      - name: Point the function at the new image
+        run: |
+          set -euo pipefail
+          aws lambda update-function-code --function-name "$FUNCTION_NAME" \
+            --image-uri "$ECR_REGISTRY/$ECR_REPOSITORY:${GITHUB_SHA::7}" > /dev/null
+          aws lambda wait function-updated --function-name "$FUNCTION_NAME"
+          digest=$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
+            --query CodeSha256 --output text)
+          echo "The function now runs commit ${GITHUB_SHA::7}, image sha256:$digest"
+
+      # The first start of a new image is slow (7.7 s measured: Lambda
+      # fetches the image piece by piece as it is first read), so this
+      # request takes it and no viewer does. CloudFront would answer a plain
+      # /api/health from its cache without asking the function. `since` is
+      # part of the cache key and the health check ignores it, so a value no
+      # one has sent before always reaches the function.
+      - name: Warm the function
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            url="$CLOUD_URL/api/health?since=$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.$attempt"
+            if body=$(curl -sS --fail --max-time 30 -w '\n%{time_total}' "$url"); then
+              if [ "$(head -n 1 <<<"$body")" = '{"status":"ok"}' ]; then
+                echo "The new image answered in $(tail -n 1 <<<"$body") s."
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "::error::The function does not answer /api/health on the new image"
+          exit 1
+
+      # Without this, CloudFront could serve a cached page for up to a minute
+      # that points at script files the new image no longer has.
+      - name: Clear CloudFront's cache
+        run: |
+          set -euo pipefail
+          invalidation=$(aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" \
+            --paths '/*' --query Invalidation.Id --output text)
+          aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION_ID" \
+            --id "$invalidation"
+
+      - name: Check the dashboard loads
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import os, re, urllib.request
+
+          base = os.environ["CLOUD_URL"]
+
+          def get(path):
+              with urllib.request.urlopen(base + path, timeout=30) as r:
+                  return r.read()
+
+          # The page, and the script bundle it names.
+          html = get("/").decode()
+          assert '<div id="root"></div>' in html, html
+          bundle = re.search(r'/assets/[^"]+\.js', html).group()
+          get(bundle)
+          print(f"ok: {base} serves the dashboard and {bundle}")
+          EOF

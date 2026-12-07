@@ -41,3 +41,13 @@ variable "api_cache_seconds" {
   type        = number
   default     = 60
 }
+
+variable "hostname" {
+  description = <<-EOT
+    The replica's public hostname. Its certificate and the distribution's
+    alias are built from it; its two DNS records are made by hand at
+    Cloudflare (certificate.tf).
+  EOT
+  type        = string
+  default     = "cloud.airmon.utoker.com"
+}

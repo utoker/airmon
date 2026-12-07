@@ -1,12 +1,13 @@
 # The cloud replica's AWS side (docs/cloud-replica.md, Phase 3): a read-only
 # copy of the dashboard that keeps answering when the Pi is offline.
 #
-#   dynamodb.tf    the table the Pi's replicator fills
-#   ecr.tf         where the server's container image is stored
-#   lambda.tf      the server, run from that image
-#   cloudfront.tf  the public URL and its cache
-#   iam.tf         who may deploy, and what the Pi may write
-#   monitoring.tf  an alarm when the server fails
+#   dynamodb.tf     the table the Pi's replicator fills
+#   ecr.tf          where the server's container image is stored
+#   lambda.tf       the server, run from that image
+#   cloudfront.tf   the public URL and its cache
+#   certificate.tf  the hostname's certificate
+#   iam.tf          who may deploy, and what the Pi may write
+#   monitoring.tf   an alarm when the server fails
 #
 # README.md in this directory has the commands.
 
