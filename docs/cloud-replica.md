@@ -198,7 +198,9 @@ As built (2026-12-07):
 - **CI.** The `docker` job runs `docker compose up --build --wait`, then
   checks `/api/health`, that `/api/readings` returns the simulator's last
   hour, that the dashboard and its script bundle load, and that the server
-  runs as uid 10001. Deploy calls CI, so this job also gates Pi deploys.
+  runs as uid 10001. It runs on pull requests only: when Deploy calls CI on a
+  push to `main`, the event is `push`, so the job is skipped and the Pi
+  deploy doesn't wait on it.
 
 ## Rules for every phase
 

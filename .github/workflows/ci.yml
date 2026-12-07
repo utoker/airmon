@@ -62,6 +62,10 @@ jobs:
 
   docker:
     name: Docker image build and smoke test
+    # Pull requests only. When Deploy calls this workflow (a push to main or a
+    # manual run), the event is push or workflow_dispatch, so this job is
+    # skipped and the Pi deploy doesn't wait on it.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

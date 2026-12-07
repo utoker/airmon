@@ -216,8 +216,8 @@ npm run typecheck
 ```
 
 CI runs both pytest suites, the web type check and build, and the Docker
-image build and smoke test on every pull request, and the deploy to the Pi
-waits for them.
+image build and smoke test on every pull request. The deploy to the Pi waits
+for the tests and the web build only.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):
