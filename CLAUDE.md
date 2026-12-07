@@ -381,10 +381,12 @@ airmon/
     requirements.txt  # pyserial, smbus2
     tests/            # pytest, no hardware; requirements-dev.txt
   server/
-    app/{main.py, schema.py, db.py, tx.py, rollup.py, maintenance.py, repair.py, purifier.py}
+    app/{main.py, schema.py, db.py, tx.py, store.py, rollup.py, maintenance.py, repair.py, purifier.py}
+    app/dynamo.py     # DynamoDB read store for the cloud replica (docs/cloud-replica.md); the Pi never loads it
     app/simulate.py   # made-up readings for local runs; never point it at the real server
     tests/            # pytest; requirements-dev.txt
     requirements.txt  # fastapi, uvicorn
+    requirements-cloud.txt  # adds boto3, for the cloud replica only; the Pi's deploy installs nothing
   web/                # Vite + React + Recharts SPA
   Dockerfile          # server + built SPA in one image, for local runs and CI (docs/cloud-replica.md)
   compose.yaml        # local stack: that image plus app/simulate.py

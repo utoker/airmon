@@ -25,6 +25,42 @@ jobs:
           cache: pip
           cache-dependency-path: server/requirements*.txt
       - run: pip install -r requirements-dev.txt
+      # Without DynamoDB Local, the tests that need it are skipped here. The
+      # next job runs them.
+      - run: pytest
+
+  server-dynamodb:
+    name: Server tests with DynamoDB Local
+    # Pull requests only, like the docker job below: the deploy to the Pi
+    # must not wait on Docker, and this job needs a container. When Deploy
+    # calls this workflow the job is skipped.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # DynamoDB Local is an emulator in a container on this runner. Nothing
+    # here contacts AWS.
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8001:8000
+    env:
+      AIRMON_TEST_DYNAMODB_ENDPOINT: http://localhost:8001
+      # Fail, don't skip, if the tests can't find DynamoDB Local.
+      AIRMON_TEST_DYNAMODB_REQUIRED: "1"
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: server/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Wait for DynamoDB Local
+        # It answers 400 to a bare GET once it is listening.
+        run: timeout 60 bash -c 'until curl -s -o /dev/null http://localhost:8001; do sleep 1; done'
       - run: pytest
 
   pi:

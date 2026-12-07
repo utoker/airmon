@@ -137,6 +137,8 @@ server/
   app/main.py                      FastAPI: readings in and out, purifier target
   app/schema.py                    Pydantic request and response models
   app/db.py                        SQLite connection, schema, batch insert
+  app/store.py                     read interface behind GET /api/readings, SQLite store
+  app/dynamo.py                    DynamoDB store for the same interface (planned cloud replica)
   app/tx.py                        explicit transactions on autocommit connections
   app/rollup.py                    tiered aggregation, checked prune
   app/maintenance.py               daily rollup + checked prune + vacuum
@@ -199,6 +201,17 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+`GET /api/readings` reads through a small store interface with two
+implementations: SQLite, which the Pi runs, and DynamoDB, for a read-only
+cloud copy of the dashboard that is planned but not deployed
+([docs/cloud-replica.md](docs/cloud-replica.md)). The read tests run against
+both. The DynamoDB half needs DynamoDB Local, an emulator that runs on your
+machine and never contacts AWS; without it those tests are skipped:
+```bash
+docker run --rm -d -p 127.0.0.1:8001:8000 amazon/dynamodb-local:3.3.2
+AIRMON_TEST_DYNAMODB_ENDPOINT=http://localhost:8001 pytest
+```
+
 Pi tests (fake serial and I2C, a local HTTP server; no sensors needed):
 ```bash
 cd pi
@@ -215,9 +228,10 @@ npm run dev
 npm run typecheck
 ```
 
-CI runs both pytest suites, the web type check and build, and the Docker
-image build and smoke test on every pull request. The deploy to the Pi waits
-for the tests and the web build only.
+CI runs both pytest suites, the web type check and build, the server tests
+again with DynamoDB Local, and the Docker image build and smoke test on every
+pull request. The deploy to the Pi waits for the two pytest suites and the
+web build only; neither job that needs a container runs then.
 
 Pi agent (only useful on real hardware with the wiring in
 [CLAUDE.md](CLAUDE.md)):
@@ -241,6 +255,7 @@ All runtime config is environment variables. The interesting ones:
 | `AIRMON_BUFFER_DB` | `~/.local/state/airmon/buffer.db` | Pi-side offline queue |
 | `AIRMON_DB_PATH` | (server side) | Server storage-of-record |
 | `AIRMON_STATIC_DIR` | (none) | Built dashboard for the server to serve |
+| `AIRMON_STORE` | `sqlite` | Where `GET /api/readings` reads from. `dynamodb` makes the server a read-only replica (see [server/app/dynamo.py](server/app/dynamo.py)) |
 | `AIRMON_TIER_RAW_DAYS` | `14` | Retention for 5s samples |
 | `AIRMON_TIER_MINUTE_DAYS` | `90` | Retention for per-minute aggregates |
 | `AIRMON_BUFFER_RETENTION_DAYS` | `7` | Retention for sent rows in buffer.db |

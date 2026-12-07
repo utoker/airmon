@@ -1,0 +1,4 @@
+# The cloud replica reads from DynamoDB. The Pi's server installs only
+# requirements.txt and never imports boto3.
+-r requirements.txt
+boto3>=1.44
