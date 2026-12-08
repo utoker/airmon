@@ -163,6 +163,35 @@ def test_only_the_read_routes_exist(replica):
         "/api/health": ["get"], "/api/readings": ["get"]}
 
 
+def test_the_replica_says_it_is_one(replica, client):
+    # The dashboard's notice depends on this header (web/src/api.ts).
+    for path in ("/api/readings", "/api/health"):
+        assert replica.get(path).headers["x-airmon-source"] == "replica"
+        assert "x-airmon-source" not in client.get(path).headers
+    # Errors too, so nothing a replica sends can be taken for the Pi's.
+    assert replica.get("/api/readings", params={"resolution": "5s"}).headers[
+        "x-airmon-source"] == "replica"
+    assert replica.get("/no-such-page").headers["x-airmon-source"] == "replica"
+
+
+def test_the_header_is_on_the_dashboard_too(tmp_path, monkeypatch):
+    # Runs without DynamoDB: any store makes the server a replica.
+    class Empty:
+        tiers = (MINUTE, HOUR_TIER)
+
+        def read(self, tier, since, until):
+            return []
+
+    (tmp_path / "index.html").write_text("<div id=root></div>")
+    monkeypatch.setenv("AIRMON_STATIC_DIR", str(tmp_path))
+    with TestClient(main.create_app(Empty())) as c:
+        for path in ("/", "/api/readings", "/api/health"):
+            r = c.get(path)
+            assert r.status_code == 200
+            assert r.headers["x-airmon-source"] == "replica"
+        assert c.get("/api/readings").json()["count"] == 0
+
+
 def test_the_replica_never_opens_sqlite(dynamodb, table, tmp_path, monkeypatch):
     # Where the replica runs there is no server.db and nowhere to create
     # one. Point SQLite at a path that can't be opened: starting up and

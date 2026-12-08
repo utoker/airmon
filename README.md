@@ -97,7 +97,10 @@ Every 5 minutes the Pi pushes the minute and hour buckets that changed to a
 DynamoDB table, and a Lambda function answers `GET /api/readings` from that
 table behind CloudFront. The Pi stays the system of record and never reads
 from AWS; the replica takes no writes from the internet. It has no raw 5 s
-tier, so its newest point is up to about 7 minutes old. Nothing in it is
+tier, so its newest point is up to about 7 minutes old. It marks every
+answer with an `X-Airmon-Source: replica` header, and the dashboard shows a
+notice with the age of the newest point whenever the data on screen came
+from the replica. Nothing in it is
 always on, and it fits AWS's always-free allowances apart from about a cent
 a month of image storage. The plan, the measurements and the costs are in
 [docs/cloud-replica.md](docs/cloud-replica.md).

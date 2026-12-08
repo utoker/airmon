@@ -4,8 +4,8 @@ Status: approved 2026-12-04. All five phases built 2026-12-07: Docker,
 storage interface, AWS infrastructure, replication, and deploy with the
 hostname. The replica answers at <https://cloud.airmon.utoker.com> with the
 Pi's minute and hour buckets, a few minutes behind the Pi, and a push to
-`main` deploys to it. What is left is optional later work, listed under
-"Open after Phase 5".
+`main` deploys to it. Work done since is under "After Phase 5", and what is
+left under "Still open".
 
 ## Problem
 
@@ -157,7 +157,7 @@ per the working agreement in `CLAUDE.md`.
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Done 2026-12-07 |
 
 Optional later: a Cloudflare Worker that fails over at the main URL (see
-"Open after Phase 5").
+"Still open").
 
 The open question from the Phase 2 measurement (the dashboard's requests never
 shared a URL, so a CloudFront cache would not hit) is settled: see "The cache
@@ -751,11 +751,46 @@ the same format as the pull request's subject above), and that the role's
 credentials are enough for the real push and update, which the simulator
 and CloudTrail support but do not replace.
 
-## Open after Phase 5
+## After Phase 5
 
-- **No notice on the replica.** The dashboard at the cloud hostname does not
-  say it is a copy, that it has no 5-second tier, or that its newest point
-  is up to 7 minutes old.
+### The replica notice (2026-12-07)
+
+The dashboard now says when it is showing the replica's data.
+
+- **How the dashboard knows.** The replica's server adds the header
+  `X-Airmon-Source: replica` to every response: the API, the page, errors.
+  The Pi's server never sends it. `web/src/api.ts` reads it from each
+  readings answer.
+  - Why a header and not a field in the JSON: the two servers return the
+    same body, byte for byte, for the same buckets, and tests and the
+    Phase 4 comparison rely on that. A header leaves the body alone.
+  - Why not the hostname: with a failover in front of the main address, the
+    replica's data can arrive at `airmon.utoker.com` too. The answer itself
+    has to say where it came from.
+  - CloudFront passes the header on and keeps it with each cached answer.
+- **What it shows.** A banner under the range buttons, in one of two
+  wordings, with the time of the newest point and, once that point is more
+  than two buckets old, how long ago it was.
+  - At the replica's own address: this is the cloud copy, it holds averages
+    and runs a few minutes behind, and live readings are at the main
+    address (a link).
+  - At the main address (`LIVE_URL` in `web/src/App.tsx`): the monitor at
+    home can't be reached and this is its cloud copy. That wording can only
+    appear once something answers for the Pi at its own address.
+- **The age matters most in an outage.** The replica stops receiving when
+  the Pi stops sending, so hours into an outage its newest point is hours
+  old. The banner says so ("3:31 PM (4 h ago)").
+- **Tests.** The replica marks the API, an error and an unknown path, and
+  the Pi's server marks nothing (DynamoDB Local). One more test runs
+  without DynamoDB and covers the page. The comparison of the two servers'
+  bodies is unchanged.
+- **Checked in a browser** on a local pair: a server on SQLite fed by the
+  simulator, the real replicator pushing to DynamoDB Local, and a replica
+  server on that table. The replica's page shows the banner and per-minute
+  points. The other server's page shows no banner and 5-second points.
+
+## Still open
+
 - **No failover at the main URL.** `airmon.utoker.com` still fails when the
   Pi does. A viewer has to know the cloud hostname. A Cloudflare Worker
   could send them there.

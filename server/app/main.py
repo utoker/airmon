@@ -6,6 +6,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import purifier
 from .db import connect, init_db, insert_readings
@@ -31,6 +33,34 @@ _POINT_TARGET_MAX = 2000
 # database, so a read-only replica leaves them out (see create_app).
 api = APIRouter(prefix="/api")
 pi_api = APIRouter(prefix="/api")
+
+
+# A read-only replica puts this header on everything it sends. The dashboard
+# shows a notice when a readings answer carries it (web/src/api.ts). It is a
+# header and not a field in the JSON so that the Pi and the replica keep
+# returning the same body, byte for byte, for the same buckets. The Pi's
+# server never sends it.
+SOURCE_HEADER = "X-Airmon-Source"
+REPLICA_SOURCE = "replica"
+
+
+class _MarkAsReplica:
+    """ASGI middleware: add SOURCE_HEADER to every HTTP response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_marked(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)[SOURCE_HEADER] = REPLICA_SOURCE
+            await send(message)
+
+        await self.app(scope, receive, send_marked)
 
 
 def _store(request: Request) -> ReadingStore:
@@ -175,7 +205,8 @@ def create_app(store: ReadingStore | None = None) -> FastAPI:
 
     With no store it is the Pi's: SQLite, every route. Given a store it is a
     read-only replica of the Pi: /api/health and GET /api/readings from that
-    store, and none of the routes that need the Pi's own database.
+    store, and none of the routes that need the Pi's own database. A replica
+    also says that it is one, in a header on every response.
     """
     if store is None:
         app = FastAPI(title="airmon server", lifespan=lifespan)
@@ -186,6 +217,7 @@ def create_app(store: ReadingStore | None = None) -> FastAPI:
         app = FastAPI(title="airmon server")
         app.state.store = store
         app.include_router(api)
+        app.add_middleware(_MarkAsReplica)
 
     static_dir = os.environ.get("AIRMON_STATIC_DIR")
     if static_dir and os.path.isdir(static_dir):

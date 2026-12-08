@@ -70,6 +70,12 @@ rebuild, make a new key and run `python -m app.replicate --backfill`
 (homelab `docs/recovery.md`, section 12). The Pi stays the system of record
 and never reads from AWS.
 
+The replica's server puts `X-Airmon-Source: replica` on every response
+(`_MarkAsReplica` in `server/app/main.py`), and the dashboard shows a notice
+when a readings answer carries it (`ReplicaNotice` in `web/src/App.tsx`).
+The Pi's server never sends that header. The JSON bodies stay identical on
+both sides; do not move the marker into the body.
+
 A push to `main` deploys to both places once the tests pass
 (`.github/workflows/deploy.yml`): the `deploy` job on the Pi's self-hosted
 runner, and the `deploy-aws` job on a GitHub-hosted runner, which pushes the
