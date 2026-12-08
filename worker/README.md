@@ -70,9 +70,11 @@ What a visitor sees:
   fail open, so a busy day costs the failover until midnight UTC and nothing
   else. Failing closed would let a busy day take the main site down.
   - The setting belongs to the route, not to the Worker's code, and
-    `wrangler.jsonc` cannot set it. In Cloudflare's dashboard it is the
-    route's failure mode, reached by editing the route. Check it after any
-    deploy that recreates the route.
+    `wrangler.jsonc` cannot set it. `deploy.sh` sets it when it creates the
+    route. In Cloudflare's dashboard it is the route's failure mode, reached
+    by editing the route.
+  - Not tested: what happens past the limit. That would take 100,000
+    requests in a day.
 - **It does not help when Cloudflare itself is down**, or when DNS for
   `utoker.com` is.
 - **The replica is behind.** It holds per-minute and per-hour averages, up to
@@ -113,39 +115,57 @@ npx wrangler@4.166.0 dev --port 8787 \
   <http://localhost:8787> switch to the replica and back.
 
 One difference from production: locally, a stopped server makes `fetch`
-throw. At Cloudflare the same thing arrives as a 521 or 522 response. The
-Worker treats both as "does not answer".
+throw. At Cloudflare, per its documentation, the same thing arrives as a
+521 or 522 response, and the Worker treats both as "does not answer". In
+the live tests neither was seen: a stopped server showed as Caddy's 502,
+and a Pi that dropped every packet showed as the Worker's own 4-second
+timeout, which ends the wait before Cloudflare's.
 
 ## Deploying
 
-By hand, from this directory. It changes rarely, and a manual deploy keeps a
-Cloudflare token out of GitHub.
+By hand, with [deploy.sh](deploy.sh). It changes rarely, and a manual deploy
+keeps a Cloudflare token out of GitHub.
 
-1. A Cloudflare API token from the "Edit Cloudflare Workers" template,
-   limited to the one account and to the zone `utoker.com`. The Pi's DDNS
-   token can't do this: it may only edit DNS records.
-2. With `CLOUDFLARE_API_TOKEN` in the environment (and
-   `CLOUDFLARE_ACCOUNT_ID` if wrangler asks which account):
+```bash
+cd worker
+./deploy.sh          # run the tests, upload src/index.js, make sure the route exists
+./deploy.sh status   # show what Cloudflare has, change nothing
+```
 
-   ```bash
-   npx wrangler@4.166.0 deploy --dry-run   # builds, sends nothing
-   npx wrangler@4.166.0 deploy
-   ```
+From the first deploy on, every request for `airmon.utoker.com` passes
+through the Worker.
 
-   From that moment every request for `airmon.utoker.com` passes through the
-   Worker.
-3. Set the route to fail open (see Limits).
-4. Check: `curl -sI https://airmon.utoker.com/api/health` still answers 200
-   from the Pi, with no `x-airmon-source` header.
+- **Where it runs.** The script starts on a workstation, but every call to
+  Cloudflare's API is made on the Pi over SSH (`ssh airmon`), with the token
+  the Pi already holds for DDNS in `/etc/homelab/cloudflare.env`. The token
+  never leaves the Pi, and the script prints neither it nor the account ID.
+- **What the token must be allowed to do**, besides editing DNS: `Workers
+  Scripts: Edit` on the account and `Workers Routes: Edit` on the zone
+  `utoker.com`. Add them with the token's Edit in Cloudflare's dashboard,
+  not with Roll: Edit keeps the token's value, Roll replaces it and stops
+  DDNS until the Pi has the new one.
+- **Why not `wrangler deploy`.** It would need the token on the workstation.
+  The script sends the same thing with `curl`: one upload of the module with
+  its settings, then the route. The name, the route and `REPLICA_ORIGIN` are
+  read from `wrangler.jsonc`, the file `wrangler dev` uses.
+- **The route is created failing open** (see Limits), and a later deploy
+  corrects it if someone changed it. The API field for this,
+  `request_limit_fail_open`, is not in Cloudflare's API reference. The API
+  accepts it and returns it, and `./deploy.sh status` shows it.
+- **It ends by asking the main address for `/api/health`** and fails if the
+  answer is not the Pi's own.
 
-Never commit the token or the account ID. `wrangler.jsonc` holds neither.
+Never commit the token or the account ID. Nothing in this directory holds
+either.
 
 ## Turning it off
 
 ```bash
-npx wrangler@4.166.0 delete     # removes the Worker and its route
+./deploy.sh off      # removes the route; the uploaded Worker stays, unused
+./deploy.sh          # puts it back
 ```
 
 Requests then go straight to the Pi again, as they did before. Nothing on
-the Pi or in AWS depends on the Worker. `wrangler rollback` goes back one
-version instead.
+the Pi or in AWS depends on the Worker. If the Pi itself is down, which is
+when SSH to it fails too, remove the route in Cloudflare's dashboard
+instead: Workers & Pages, `airmon-failover`, Settings, Domains & Routes.

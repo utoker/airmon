@@ -1,6 +1,7 @@
-// Cloudflare's deploy configuration for the failover Worker. README.md has
-// the commands. Nothing here is secret; the account ID and the API token
-// come from the environment at deploy time and are never written down.
+// The failover Worker's settings, read by `wrangler dev` for local runs and
+// by deploy.sh for the real deploy (README.md has both). Nothing here is
+// secret: the API token stays on the Pi, and the account ID is looked up at
+// deploy time and never written down.
 {
   "name": "airmon-failover",
   "main": "src/index.js",

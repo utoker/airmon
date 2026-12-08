@@ -8,7 +8,8 @@ React + Recharts dashboard.
 Live at [airmon.utoker.com](https://airmon.utoker.com) (Cloudflare-proxied,
 Caddy-terminated, running on the Pi itself). A read-only copy on AWS, at
 [cloud.airmon.utoker.com](https://cloud.airmon.utoker.com), keeps serving the
-history when the Pi or my home internet is down.
+history when the Pi or my home internet is down, and the main address
+switches to it by itself until the Pi is back.
 
 ![The airmon dashboard over 24 hours: a PM spike and its decay, CO2 rising overnight, temperature and humidity](docs/dashboard.png)
 
@@ -105,6 +106,16 @@ always on, and it fits AWS's always-free allowances apart from about a cent
 a month of image storage. The plan, the measurements and the costs are in
 [docs/cloud-replica.md](docs/cloud-replica.md).
 
+A Cloudflare Worker on `airmon.utoker.com` ([worker/](worker/)) does the
+switching. It passes each request to the Pi, and when the Pi does not
+answer within 4 seconds, or Cloudflare or Caddy report it down, it returns
+the replica's answer for the same path. Only GET and HEAD fail over. With
+the Pi's server stopped, or with its port 443 blocked, the main address
+kept answering from the replica without one failed request, and went back
+to the Pi within a second or two of its return. It runs on Cloudflare's
+free plan, 100,000 requests a day, and its route fails open: past that
+limit requests go to the Pi as if the Worker were not there.
+
 ## Interesting engineering decisions
 
 - **Hand-rolled drivers over Blinka / CircuitPython.** This box runs one job
@@ -199,7 +210,7 @@ web/
 purifier/                          ESPHome firmware for the purifiers' ESP32s
 docs/                              README images, cloud replica plan
 infra/                             Terraform for the cloud replica's AWS side
-worker/                            Cloudflare Worker for failover to the replica (built, not deployed yet)
+worker/                            Cloudflare Worker: the main address answers from the replica when the Pi does not
 .github/workflows/                 CI (tests, type check, image smoke test), deploy to the Pi and to AWS
 Dockerfile                         server + built dashboard in one image
 compose.yaml                       local run: that image plus the simulator

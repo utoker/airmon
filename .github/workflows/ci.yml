@@ -112,6 +112,7 @@ jobs:
         with:
           node-version: 22
       - run: node --check src/index.js
+      - run: bash -n deploy.sh
       - run: node --test
 
   infra:

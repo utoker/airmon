@@ -4,8 +4,9 @@ Status: approved 2026-12-04. All five phases built 2026-12-07: Docker,
 storage interface, AWS infrastructure, replication, and deploy with the
 hostname. The replica answers at <https://cloud.airmon.utoker.com> with the
 Pi's minute and hour buckets, a few minutes behind the Pi, and a push to
-`main` deploys to it. Work done since is under "After Phase 5", and what is
-left under "Still open".
+`main` deploys to it. Since 2026-12-08 the main address answers from it
+when the Pi does not. Work done since Phase 5 is under "After Phase 5", and
+what is left under "Still open".
 
 ## Problem
 
@@ -156,8 +157,8 @@ per the working agreement in `CLAUDE.md`.
 | 4. Replication | Replicator in this repo, systemd timer in homelab, throttled one-time backfill, healthchecks.io ping | Cloud data matches the Pi's for the same range | Done 2026-12-07 |
 | 5. Deploy and docs | GitHub Actions deploy to AWS, the `cloud.airmon.utoker.com` hostname, README architecture update | A push to `main` updates both the Pi and AWS | Done 2026-12-07 |
 
-Optional later: a Cloudflare Worker that fails over at the main URL (see
-"Still open").
+Added later: a Cloudflare Worker that fails over at the main URL (see
+"After Phase 5").
 
 The open question from the Phase 2 measurement (the dashboard's requests never
 shared a URL, so a CloudFront cache would not hit) is settled: see "The cache
@@ -794,13 +795,13 @@ The dashboard now says when it is showing the replica's data.
   its page shows the banner with the newest point's age. `airmon.utoker.com`
   sends no header and shows no banner.
 
-### The failover at the main address (built 2026-12-07, not deployed yet)
+### The failover at the main address (live since 2026-12-08)
 
 A Cloudflare Worker for the route `airmon.utoker.com/*`, in `worker/`. It
 passes each request to the Pi and, when the Pi does not answer, returns the
 replica's answer for the same path. `worker/README.md` has the rules, the
-limits and the deploy. **It is not installed at Cloudflare yet:** that needs
-an API token that may edit Workers, which the Pi's DNS token is not.
+limits and the deploy. It was deployed on 2026-12-08 and the live tests
+below passed.
 
 - **Why a Worker.** The plan named it. The alternatives were checked again:
   - Cloudflare's load balancer does this job and costs 5 USD a month.
@@ -826,14 +827,25 @@ an API token that may edit Workers, which the Pi's DNS token is not.
   better than the error it replaces.
 - **Skipping a dead Pi.** After a failure that took 2 seconds or more,
   requests go straight to the replica for 30 seconds. Kept in the Worker's
-  memory only, so it is a shortcut and not a guarantee.
+  memory only, so it is a shortcut and not a guarantee. The live test
+  showed what that means: a browser, which keeps one connection, pays the
+  4 seconds once. A client that opens a new connection per request lands
+  on a different copy of the Worker most times and pays them most times.
 - **The free plan's limit is the weak point.** 100,000 Worker requests a day
   for the account, and one open dashboard makes 17,280. The route must be
   set to fail open, so that past the limit requests go to the Pi as if the
   Worker were not there. Failing closed would turn a busy day into an
   outage of the main site, which is the opposite of the point.
-- **Deployed by hand** with `wrangler`, not from GitHub Actions: it changes
-  rarely, and this keeps a Cloudflare token out of GitHub.
+- **Deployed by hand** with `worker/deploy.sh`, not from GitHub Actions: it
+  changes rarely, and this keeps a Cloudflare token out of GitHub.
+- **The token is the Pi's own.** The first plan was a second token for
+  `wrangler` on the workstation. The operator chose to widen the token the
+  Pi already holds for DDNS instead: `Workers Scripts: Edit` on the account
+  and `Workers Routes: Edit` on the zone were added to it. So the script
+  makes every API call on the Pi over SSH, with `curl`, and the token never
+  leaves the Pi. The cost: someone who gets into the Pi could replace the
+  Worker. That token could already repoint the site's DNS record, which is
+  about the same power.
 
 Tested before any deploy:
 
@@ -868,31 +880,49 @@ Tested before any deploy:
   for `airmon.utoker.com` were answered by the local replica.
 - `wrangler deploy --dry-run` builds it: 3.4 KiB.
 
-Not tested, because it needs the real thing:
+Live, on 2026-12-08, polling `/api/readings` at the main address once a
+second from outside:
 
-- What Cloudflare actually hands the Worker when the Pi is down. The tests
-  assume a 52x response or a failed fetch, as documented.
-- The route's fail-open setting, and behavior past the daily limit.
-- The Worker's effect on normal response times.
+| What was done on the Pi | At the main address | Failed requests |
+|---|---|---|
+| Nothing (Worker just deployed) | The Pi's answers, no replica header | 0 |
+| `airmon-server` stopped for 40 s | The replica from the same second, 0.25 to 0.9 s per answer. The Pi again 1 s after the start | 0 |
+| All traffic to port 443 dropped for 60 s | The replica. 4.2 to 5.3 s for an answer that waited out the timeout, 0.2 to 0.3 s for one that skipped the Pi. The Pi again in the second the block ended | 0 |
 
-To do at the deploy, with the operator's go-ahead, since each touches the
-live site:
+- **In a browser during a second block of port 443:** the page appeared
+  after 4.5 seconds with the notice "The monitor at home can't be reached
+  right now", with per-minute points and the newest point's age. Every poll
+  after the first took 0.1 to 0.3 seconds. When the block ended, the open
+  page went back to 5-second points and no notice without a reload.
+- **One answer came from the replica 11 seconds after the block ended.**
+  That is the 30-second skip in a copy of the Worker that had not tried the
+  Pi again yet. Expected, and the same as in the rehearsal.
+- **The block was two `iptables` rules, not the `ufw` rule first planned.**
+  `ufw` lets packets of connections that are already open pass before its
+  own rules, and Cloudflare keeps its connections to the Pi open, so a
+  `ufw` rule would not have looked like a dead connection.
+- **Nothing was lost on the Pi.** The buffer held no unsent reading after
+  the server's stop, and the purifiers missed at most two polls.
+- **Response times** for `/api/health` on one open connection, 24 requests
+  per run: medians of 80 to 145 ms with the Worker (six runs) and 76 and 91
+  ms without it (two runs). The difference is inside the noise between
+  runs.
+- **The route fails open.** The API accepted `request_limit_fail_open` when
+  the route was created and returns it as `true`.
+- **`deploy.sh` itself:** `status`, `off` (the Pi answered directly, as
+  before the Worker) and a new deploy were each run against the live site.
 
-1. Deploy, set the route to fail open, and check that the Pi still answers
-   as before.
-2. Stop `airmon-server` on the Pi for under a minute. Caddy answers 502, so
-   the main address should show the replica and the notice, then go back.
-   The purifiers poll the same server, hold their speed through up to 4
-   failed polls (2 minutes), and no reading is lost: the agent buffers.
-3. Block Cloudflare from the Pi's port 443 for a minute with a `ufw` rule,
-   which looks like a dead home connection from outside. This tests the
-   4-second timeout and the skip.
+Not tested:
+
+- What happens past the daily limit. That would take 100,000 requests in a
+  day. The setting is in place; its effect has not been seen.
+- A real outage. Both tests lasted about a minute. In a long one the
+  replica's newest point gets older, and the notice says by how much.
+- An outage of the replica while the Pi is also down, outside the unit
+  tests.
 
 ## Still open
 
-- **No failover at the main URL yet.** The Worker above is built and tested
-  locally, and waits for a Cloudflare token and a go-ahead to deploy.
-  `airmon.utoker.com` still fails when the Pi does until then.
 - **Not seen yet:** DynamoDB deleting an expired minute item, a real outage
   and replay through the replicator, and a certificate renewal.
 
