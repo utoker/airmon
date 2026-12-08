@@ -199,6 +199,7 @@ web/
 purifier/                          ESPHome firmware for the purifiers' ESP32s
 docs/                              README images, cloud replica plan
 infra/                             Terraform for the cloud replica's AWS side
+worker/                            Cloudflare Worker for failover to the replica (built, not deployed yet)
 .github/workflows/                 CI (tests, type check, image smoke test), deploy to the Pi and to AWS
 Dockerfile                         server + built dashboard in one image
 compose.yaml                       local run: that image plus the simulator
@@ -282,12 +283,13 @@ npm run typecheck
 ```
 
 CI runs both pytest suites, the web type check and build, the server tests
-again with DynamoDB Local, the Docker image build and smoke test, and a
-Terraform format and validate check on every pull request.
+again with DynamoDB Local, the Docker image build and smoke test, a
+Terraform format and validate check, and the failover Worker's tests on
+every pull request.
 
 A push to `main` deploys twice once the two pytest suites and the web build
 pass ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)); the
-other three CI jobs run on pull requests alone. One job deploys to the Pi on
+other four CI jobs run on pull requests alone. One job deploys to the Pi on
 its self-hosted runner. The other builds the image on a GitHub-hosted
 runner, pushes it to AWS, points the Lambda function at it and clears
 CloudFront's cache. It signs in with a short-lived token from GitHub (OIDC),

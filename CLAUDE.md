@@ -427,6 +427,7 @@ airmon/
     requirements-cloud.txt  # adds boto3, for the cloud replica only; the Pi's deploy installs nothing
   web/                # Vite + React + Recharts SPA
   infra/              # Terraform for the cloud replica's AWS side; what is applied is in docs/cloud-replica.md
+  worker/             # Cloudflare Worker: failover from the Pi to the replica at the main address; deployed by hand, see worker/README.md and docs/cloud-replica.md for whether it is live
   .github/workflows/  # ci.yml (tests), deploy.yml (to the Pi and to AWS on a push to main)
   Dockerfile          # server + built SPA in one image: local runs, CI, and the cloud replica on Lambda (docs/cloud-replica.md)
   compose.yaml        # local stack: that image plus app/simulate.py

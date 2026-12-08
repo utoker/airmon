@@ -789,11 +789,105 @@ The dashboard now says when it is showing the replica's data.
   server on that table. The replica's page shows the banner and per-minute
   points. The other server's page shows no banner and 5-second points.
 
+### The failover at the main address (built 2026-12-07, not deployed yet)
+
+A Cloudflare Worker for the route `airmon.utoker.com/*`, in `worker/`. It
+passes each request to the Pi and, when the Pi does not answer, returns the
+replica's answer for the same path. `worker/README.md` has the rules, the
+limits and the deploy. **It is not installed at Cloudflare yet:** that needs
+an API token that may edit Workers, which the Pi's DNS token is not.
+
+- **Why a Worker.** The plan named it. The alternatives were checked again:
+  - Cloudflare's load balancer does this job and costs 5 USD a month.
+  - Switching the DNS record to CloudFront during an outage needs something
+    outside the Pi to notice the outage and hold a Cloudflare token, plus a
+    second certificate and alias on the distribution.
+  - A fallback inside the dashboard covers a page that is already open, but
+    not a visitor who arrives during the outage, and that is the main case.
+- **What counts as down:** no response started within 4 seconds, a failed
+  connection, Cloudflare's 520 to 526 and 530, and Caddy's 502, 503 and 504.
+  A 404, 400 or 500 is the Pi's own answer and is passed on.
+- **Read-only.** Only GET and HEAD fail over. Every other method goes to the
+  Pi and nowhere else.
+- **No change to the Pi, to AWS or to the dashboard.** The replica already
+  marks its answers (the notice above), so the dashboard shows "The monitor
+  at home can't be reached right now" at the main address by itself. The
+  page and its script bundle have the same file names on both sides for the
+  same commit (checked on the deployed pair), so a page from one and a
+  bundle from the other still fit.
+- **A deploy now shows the notice for a few seconds.** The Pi's server
+  restarts on every deploy and Caddy answers 502 meanwhile. Those requests
+  are now answered by the replica. That is the truth at that moment, and
+  better than the error it replaces.
+- **Skipping a dead Pi.** After a failure that took 2 seconds or more,
+  requests go straight to the replica for 30 seconds. Kept in the Worker's
+  memory only, so it is a shortcut and not a guarantee.
+- **The free plan's limit is the weak point.** 100,000 Worker requests a day
+  for the account, and one open dashboard makes 17,280. The route must be
+  set to fail open, so that past the limit requests go to the Pi as if the
+  Worker were not there. Failing closed would turn a busy day into an
+  outage of the main site, which is the opposite of the point.
+- **Deployed by hand** with `wrangler`, not from GitHub Actions: it changes
+  rarely, and this keeps a Cloudflare token out of GitHub.
+
+Tested before any deploy:
+
+- **17 unit tests** (`node --test`, no dependencies), with the Worker's
+  `fetch` and clock replaced: pass-through, each status that means down, a
+  refused connection, a hang, the 30-second skip and its end, a fast failure
+  not starting it, POST and the other methods never reaching the replica,
+  both sides down, a slow body not being cut off by the timeout, no cookies
+  or credentials sent to the replica, and a wrong replica address not making
+  the Worker call itself. CI runs them on pull requests.
+- **In Cloudflare's runtime on this machine** (`wrangler dev` 4.166.0), in
+  front of a local pair: a SQLite server fed by the simulator, and a replica
+  server on DynamoDB Local filled by the real replicator.
+
+  | The local "Pi" | Who answered | Time |
+  |---|---|---|
+  | up | the Pi, 5-second points | 0.05 s |
+  | frozen (accepts, never answers) | the replica, per-minute points | 4.0 s |
+  | frozen, next request | the replica | 0.02 s |
+  | answering again, inside the 30 seconds | the replica | 0.02 s |
+  | answering again, after the 30 seconds | the Pi | 0.02 s |
+  | stopped (refuses at once) | the replica | 0.02 s |
+  | restarted | the Pi, on the next request | 0.01 s |
+
+  In a browser on that setup, an open dashboard switched to the replica's
+  data and showed the notice within one poll of the server stopping, and
+  went back to live data and no notice 9 seconds after it restarted.
+- **The rehearsal found one bug.** The check that stops the Worker from
+  calling itself compared hostnames only, and locally everything is
+  `localhost`, so it blocked the replica. It now compares host and port.
+- **The notice's wording at the main address,** in a browser whose requests
+  for `airmon.utoker.com` were answered by the local replica.
+- `wrangler deploy --dry-run` builds it: 3.4 KiB.
+
+Not tested, because it needs the real thing:
+
+- What Cloudflare actually hands the Worker when the Pi is down. The tests
+  assume a 52x response or a failed fetch, as documented.
+- The route's fail-open setting, and behavior past the daily limit.
+- The Worker's effect on normal response times.
+
+To do at the deploy, with the operator's go-ahead, since each touches the
+live site:
+
+1. Deploy, set the route to fail open, and check that the Pi still answers
+   as before.
+2. Stop `airmon-server` on the Pi for under a minute. Caddy answers 502, so
+   the main address should show the replica and the notice, then go back.
+   The purifiers poll the same server, hold their speed through up to 4
+   failed polls (2 minutes), and no reading is lost: the agent buffers.
+3. Block Cloudflare from the Pi's port 443 for a minute with a `ufw` rule,
+   which looks like a dead home connection from outside. This tests the
+   4-second timeout and the skip.
+
 ## Still open
 
-- **No failover at the main URL.** `airmon.utoker.com` still fails when the
-  Pi does. A viewer has to know the cloud hostname. A Cloudflare Worker
-  could send them there.
+- **No failover at the main URL yet.** The Worker above is built and tested
+  locally, and waits for a Cloudflare token and a go-ahead to deploy.
+  `airmon.utoker.com` still fails when the Pi does until then.
 - **Not seen yet:** DynamoDB deleting an expired minute item, a real outage
   and replay through the replicator, and a certificate renewal.
 

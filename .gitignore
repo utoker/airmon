@@ -12,6 +12,10 @@ __pycache__/
 venv/
 env/
 
+# Wrangler's local state and local-only variables (worker/)
+.wrangler/
+.dev.vars
+
 # Secrets / local config
 .env
 .env.*
