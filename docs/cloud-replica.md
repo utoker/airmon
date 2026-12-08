@@ -788,6 +788,11 @@ The dashboard now says when it is showing the replica's data.
   simulator, the real replicator pushing to DynamoDB Local, and a replica
   server on that table. The replica's page shows the banner and per-minute
   points. The other server's page shows no banner and 5-second points.
+- **Checked live after the merge (2026-12-08).** Both deploys passed.
+  `cloud.airmon.utoker.com` sends the header on the page, on `/api/health`
+  and on `/api/readings`, also when CloudFront answers from its cache, and
+  its page shows the banner with the newest point's age. `airmon.utoker.com`
+  sends no header and shows no banner.
 
 ### The failover at the main address (built 2026-12-07, not deployed yet)
 
