@@ -77,6 +77,13 @@ What a visitor sees:
     requests in a day.
 - **It does not help when Cloudflare itself is down**, or when DNS for
   `utoker.com` is.
+- **It does not exist on the home LAN.** Devices that use the Pi's own DNS
+  resolve the name to the Pi's LAN address and never pass through
+  Cloudflare.
+- **A 200 from the main address no longer proves the Pi is reachable.** A
+  monitor that asks the public address must also check that the answer has
+  no `X-Airmon-Source` header. The homelab repo's `scripts/healthcheck.sh`
+  does.
 - **The replica is behind.** It holds per-minute and per-hour averages, up to
   about 7 minutes old in normal times, and during an outage it ends where
   the Pi's last push ended.

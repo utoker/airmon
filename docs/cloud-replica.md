@@ -912,6 +912,13 @@ second from outside:
 - **`deploy.sh` itself:** `status`, `off` (the Pi answered directly, as
   before the Worker) and a new deploy were each run against the live site.
 
+Found while deploying: the Pi's dead-man's-switch script in the homelab repo
+(`scripts/healthcheck.sh`) pinged healthchecks.io whenever the main address
+returned 200. With the Worker in place the replica returns that 200 when
+the path to the Pi is broken, so a dead Caddy or a lost port-forward would
+have stopped raising the alarm. The script now fails the check when the
+answer carries the replica's header (homelab pull request 23).
+
 Not tested:
 
 - What happens past the daily limit. That would take 100,000 requests in a
