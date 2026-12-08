@@ -96,6 +96,25 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  worker:
+    name: Failover worker tests
+    # Pull requests only: the Worker is deployed to Cloudflare by hand
+    # (worker/README.md), so the deploy to the Pi has nothing to wait for
+    # here. No dependencies to install: the tests use Node's own runner.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --check src/index.js
+      - run: bash -n deploy.sh
+      - run: node --test
+
   infra:
     name: Terraform format and validate
     # Pull requests only: the deploy to the Pi has nothing to wait for here.

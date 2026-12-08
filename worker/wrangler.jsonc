@@ -1,0 +1,22 @@
+// The failover Worker's settings, read by `wrangler dev` for local runs and
+// by deploy.sh for the real deploy (README.md has both). Nothing here is
+// secret: the API token stays on the Pi, and the account ID is looked up at
+// deploy time and never written down.
+{
+  "name": "airmon-failover",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-20",
+
+  // Reachable at the route below and nowhere else.
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Every request for the main address passes through the Worker. The
+  // hostname's DNS record must stay proxied (orange), as it already is.
+  "routes": [{ "pattern": "airmon.utoker.com/*", "zone_name": "utoker.com" }],
+
+  // Where to go when the Pi does not answer.
+  "vars": { "REPLICA_ORIGIN": "https://cloud.airmon.utoker.com" },
+
+  "send_metrics": false
+}

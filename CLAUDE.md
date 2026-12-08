@@ -86,7 +86,35 @@ and holds no AWS key. Its role's ARN is the Actions secret
 `AWS_DEPLOY_ROLE_ARN`. Workflow logs are public, so nothing in that job may
 print the ARN or the account ID.
 
-The hostname's two DNS records are at Cloudflare, DNS-only, made by hand
+**Failover at the main address** (live since 2026-12-08). A Cloudflare
+Worker, `airmon-failover`, on the route `airmon.utoker.com/*` passes each
+request to the Pi and returns the replica's answer when the Pi does not
+answer ([worker/README.md](worker/README.md)). Things to keep true:
+
+- A push to `main` does not deploy it. After changing `worker/`, run
+  `worker/deploy.sh` by hand. It makes every Cloudflare API call on the Pi
+  over SSH, so the token stays on the Pi.
+- The Pi's Cloudflare token (`/etc/homelab/cloudflare.env`) was given
+  `Workers Scripts: Edit` and `Workers Routes: Edit` for this. Change
+  its permissions with Edit in Cloudflare's dashboard, never with Roll:
+  Roll replaces the value and stops DDNS.
+- The route must fail open (`request_limit_fail_open`). The free plan
+  allows 100,000 Worker requests a day, and failing closed would take the
+  main site down past that. `worker/deploy.sh status` shows the setting.
+- The record for `airmon.utoker.com` must stay proxied (orange cloud): a
+  Worker route only sees proxied traffic.
+- `worker/deploy.sh off` removes the route and nothing else depends on it.
+- Each deploy to the Pi restarts its server, and for those few seconds the
+  main address shows the replica and its notice. That is expected.
+- A 200 from `https://airmon.utoker.com` no longer proves the Pi is
+  reachable. Anything that checks the Pi through the public address must
+  also check that the answer has no `X-Airmon-Source` header, as homelab's
+  `scripts/healthcheck.sh` does.
+- Devices on the home LAN resolve the name to the Pi directly (homelab
+  `docs/dns-lan.md`) and never pass through the Worker. Test the failover
+  from a machine that resolves the name to Cloudflare.
+
+The cloud hostname's two DNS records are at Cloudflare, DNS-only, made by hand
 and not managed by Terraform ([infra/README.md](infra/README.md), "The
 hostname"). Never delete the `_...acm-validations.aws` record or switch
 either one to proxied: AWS checks the first at every certificate renewal,
@@ -427,6 +455,7 @@ airmon/
     requirements-cloud.txt  # adds boto3, for the cloud replica only; the Pi's deploy installs nothing
   web/                # Vite + React + Recharts SPA
   infra/              # Terraform for the cloud replica's AWS side; what is applied is in docs/cloud-replica.md
+  worker/             # Cloudflare Worker: failover from the Pi to the replica at the main address; live since 2026-12-08, deployed by hand with worker/deploy.sh (worker/README.md)
   .github/workflows/  # ci.yml (tests), deploy.yml (to the Pi and to AWS on a push to main)
   Dockerfile          # server + built SPA in one image: local runs, CI, and the cloud replica on Lambda (docs/cloud-replica.md)
   compose.yaml        # local stack: that image plus app/simulate.py
