@@ -26,6 +26,11 @@ const REFRESH_MS = 5000
 // requests would ever share one. The Pi answers each request live as before.
 const SINCE_STEP_MS = 5 * 60_000
 
+// The address the Pi serves. The replica's own address is a different one.
+// The replica's data showing up at this address means the Pi could not be
+// reached and the request was answered from the copy.
+const LIVE_URL = 'https://airmon.utoker.com'
+
 // One fetch's result, kept together with the window it asked for so the
 // chart domain and the data never come from different refreshes.
 type Snapshot = {
@@ -34,6 +39,7 @@ type Snapshot = {
   resolution: Resolution
   bucketSeconds: number
   readings: Reading[]
+  fromReplica: boolean
 }
 
 type ChartRow = {
@@ -65,6 +71,7 @@ export function App() {
             since, until,
             resolution: r.resolution,
             bucketSeconds: r.bucket_seconds,
+            fromReplica: r.fromReplica,
             // The rounding asked for up to 5 minutes more than the window.
             readings: r.readings.filter(p => Date.parse(p.captured_at) >= since),
           })
@@ -151,6 +158,15 @@ export function App() {
         </div>
       </header>
 
+      {snap?.fromReplica && (
+        <ReplicaNotice
+          failover={window.location.origin === LIVE_URL}
+          newest={latest ? Date.parse(latest.captured_at) : null}
+          bucketSeconds={snap.bucketSeconds}
+          now={snap.until}
+        />
+      )}
+
       {latest && (
         <section className="latest">
           <Metric label="PM2.5 (µg/m³)" value={latest.pm25}
@@ -217,6 +233,51 @@ export function App() {
       <RangeReference />
     </div>
   )
+}
+
+// Shown whenever the data on screen came from the cloud replica, so nobody
+// takes a copy that is minutes (or, in an outage, hours) old for live data.
+function ReplicaNotice({failover, newest, bucketSeconds, now}: {
+  failover: boolean        // the replica answered at the Pi's address
+  newest: number | null    // start of the newest point, epoch ms
+  bucketSeconds: number
+  now: number
+}) {
+  return (
+    <aside className="notice" role="status">
+      <strong>
+        {failover ? "The monitor at home can't be reached right now." : 'This is the cloud copy.'}
+      </strong>{' '}
+      {failover ? (
+        <>
+          You are seeing its cloud copy: averages per minute or hour, up to
+          the last few minutes before it went quiet. Live readings come back
+          here on their own.
+        </>
+      ) : (
+        <>
+          It keeps the history online when the monitor at home is offline. It
+          holds averages per minute or hour and runs a few minutes behind.
+          Live readings are at <a href={LIVE_URL}>airmon.utoker.com</a>.
+        </>
+      )}
+      {newest !== null && <> Newest point: {describeNewest(newest, bucketSeconds, now)}.</>}
+    </aside>
+  )
+}
+
+// "3:31 PM (6 min ago)". The age is left out while the newest point is the
+// current or the previous bucket: an hour bucket that started 40 minutes ago
+// is not 40 minutes stale.
+function describeNewest(newest: number, bucketSeconds: number, now: number): string {
+  const when = new Date(newest).toLocaleString(undefined, now - newest >= 24 * 3600_000
+    ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+    : { hour: 'numeric', minute: '2-digit' })
+  const ageMinutes = Math.floor((now - newest) / 60_000)
+  if (ageMinutes * 60 < 2 * bucketSeconds) return when
+  if (ageMinutes < 90) return `${when} (${ageMinutes} min ago)`
+  if (ageMinutes < 48 * 60) return `${when} (${Math.round(ageMinutes / 60)} h ago)`
+  return `${when} (${Math.round(ageMinutes / 1440)} days ago)`
 }
 
 type Band = { label: string, color: string }
