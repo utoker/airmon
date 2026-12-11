@@ -346,6 +346,19 @@ the ESP32 can't reach the server, it runs a fixed 40% duty, not a cached
 curve: the server and the PM sensor share the Pi, so no server means no PM
 data for a curve to act on. The Pi's own GPIO isn't used for fan control.
 
+<table>
+  <tr>
+    <td width="33%"><img src="docs/purifier-a.jpg" alt="Purifier A: a plywood box with a MERV-13 filter on its front, mounted high on the living-room wall"></td>
+    <td width="33%"><img src="docs/purifier-a-inside.jpg" alt="Inside purifier A: three 140 mm PC fans along the top, the 12V barrel jack and the controller board at the bottom left"></td>
+    <td width="33%"><img src="docs/purifier-a-controller.jpg" alt="Purifier A's controller: an ESP32 DevKit on a perfboard, an EY9 buck converter and Wago lever connectors"></td>
+  </tr>
+  <tr>
+    <td>Purifier A, in the living room with the sensors.</td>
+    <td>Inside: three ARCTIC P14 fans on one PWM wire, fed by one 12V adapter.</td>
+    <td>Its controller: an ESP32 on a perfboard, powered from the same 12V through a small buck converter.</td>
+  </tr>
+</table>
+
 Purifier B runs this way. Its ESP32 follows the server's target, falls back
 to 40%, reports fan RPM, and gets a boost from Home Assistant during
 Litter-Robot visits. B is in the bedroom, away from the PM sensor, so it runs
@@ -379,15 +392,19 @@ POST from outside.
 
 ## Hardware notes
 
-<!-- HARDWARE PHOTO: save it as docs/hardware.jpg, then uncomment the line below.
-![The Pi 4 on its PiPower UPS with the screw-terminal HAT, wired to the SPS30, MH-Z19B and GY-21](docs/hardware.jpg)
--->
+<p align="center">
+  <img src="docs/hardware.jpg" width="420" alt="The Pi 4 on its PiPower UPS with the screw-terminal HAT, wired to the SPS30, MH-Z19B and GY-21">
+</p>
+
+The Pi 4 on its PiPower UPS, under the screw-terminal HAT. On the plywood in
+front: the SPS30 (green), the MH-Z19B (gold) and, under the 4-pin plug, the
+GY-21.
 
 The full wiring diagram, gotchas, and bring-up runbook live in
 [CLAUDE.md](CLAUDE.md). Highlights worth calling out:
 
 - The SPS30's `SEL` pin must stay floating for UART mode. Wiring it to 5V
-  destroys the sensor. It is taped off inside the enclosure.
+  destroys the sensor. Its wire is folded back and taped off.
 - The MH-Z19B needs `dtoverlay=disable-bt` so it lands on the real PL011
   UART, not the mini-UART whose clock drifts with CPU load and silently
   corrupts readings under load.
