@@ -510,15 +510,15 @@ well inside a 12V 2A adapter.
   adapter feeds both the fans and the ESP32 (through an EY9, see Power), so
   A runs from one cable. Board built and power-tested 2026-12-05; firmware
   is `purifier/purifier-a.yaml`. Running on its board under server control
-  since 2026-12-06; the board isn't mounted at the purifier yet.
+  since 2026-12-06; the board sits on the floor of the purifier's box
+  (in place 2026-12-11).
 - **Purifier B:** built for control from the start; the first one done.
 
-**Placement (changing, decided 2026-12-04).** Until now purifier B, the Pi with all
-three sensors, and the cats' Litter-Robot 5 shared the bedroom, and purifier A
-was in the living/work room. The Pi and its sensors are moving to the living
-room next to A, so the PM readings, and the curve built on them, will describe
-A's room. B and the Litter-Robot stay in the bedroom. Keep the SPS30 out of A's
-clean-air outlet, or the curve reads filtered air and underdrives A.
+**Placement (moved 2026-12-10).** The Pi and all three sensors sit in the
+living/work room next to purifier A, so the PM readings, and the curve built on
+them, describe A's room. Purifier B and the cats' Litter-Robot 5 stay in the
+bedroom. Keep the SPS30 out of A's clean-air outlet, or the curve reads
+filtered air and underdrives A.
 
 **Controller.** ESP32 DevKit V1 (ESP-WROOM-32, CP2102 USB chip, micro-USB) at
 each purifier, running ESPHome over Wi-Fi. The ESPHome configs live in
@@ -620,22 +620,23 @@ The Pi's own GPIO is not used for fan control.
 
 ### 6.4 Steps and status
 
-| Step | What                                                          | Status                                                |
-| ---- | ------------------------------------------------------------- | ----------------------------------------------------- |
-| 1    | Parts check                                                   | DONE 2026-10-24                                       |
-| 2    | ESP32 alone on Wi-Fi                                          | DONE 2026-10-24                                       |
-| 2b   | Own baseline ESPHome firmware over Wi-Fi, no pins configured  | DONE 2026-10-25                                       |
-| 3    | Measure fan PWM/tach idle voltages with a multimeter          | DONE 2026-10-27                                       |
-| 4    | Wire PWM + tach; ESP32 alone sets speed and reads RPM         | DONE 2026-10-31 (speed); tach DONE 2026-11-01         |
-| 5    | Server: target-duty endpoint + noise-aware curve              | DONE 2026-10-31 (deployed)                            |
-| 6    | Close the loop; test the fallback by cutting the Pi's network | DONE 2026-10-31 (fallback tested by blocking :8081)   |
-| 7    | Boost B on Litter-Robot visits, triggered by Home Assistant   | DONE 2026-11-10 (deployed; real visit untested)       |
-| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | Server DONE 2026-12-04; A flash+fans DONE 2026-12-06  |
+| Step | What                                                          | Status                                                              |
+| ---- | ------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 1    | Parts check                                                   | DONE 2026-10-24                                                     |
+| 2    | ESP32 alone on Wi-Fi                                          | DONE 2026-10-24                                                     |
+| 2b   | Own baseline ESPHome firmware over Wi-Fi, no pins configured  | DONE 2026-10-25                                                     |
+| 3    | Measure fan PWM/tach idle voltages with a multimeter          | DONE 2026-10-27                                                     |
+| 4    | Wire PWM + tach; ESP32 alone sets speed and reads RPM         | DONE 2026-10-31 (speed); tach DONE 2026-11-01                       |
+| 5    | Server: target-duty endpoint + noise-aware curve              | DONE 2026-10-31 (deployed)                                          |
+| 6    | Close the loop; test the fallback by cutting the Pi's network | DONE 2026-10-31 (fallback tested by blocking :8081)                 |
+| 7    | Boost B on Litter-Robot visits, triggered by Home Assistant   | DONE 2026-11-10 (deployed; real visits confirmed in the log 12-11)  |
+| 8    | B fixed 40% + boost (60% at night 22-08); A takes the curve   | DONE 2026-12-11 (server 12-04, A flash+fans 12-06, Pi move 12-10)   |
 
 Step 8, purifier A: board built and power-tested 2026-12-05, firmware
 written (`purifier/purifier-a.yaml`). USB flash and fans DONE 2026-12-06.
-Until the Pi moves to the living room, A's curve follows the bedroom's PM.
-NEXT: mount A's board at the purifier, then the Pi move.
+The Pi moved to the living room 2026-12-10, so A's curve now follows its own
+room's PM. A's board is in place inside the purifier's box (2026-12-11), so
+step 8 is done.
 
 Board state: both boards run ESPHome 2026.9.1 and take updates over Wi-Fi
 (see `purifier/README.md`). Their IPs come from DHCP and aren't reserved, so
